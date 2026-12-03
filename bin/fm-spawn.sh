@@ -212,6 +212,9 @@
 #   auto-detected (the paseo and tern markers, like bare hc markers, leak into
 #   every descendant process). An app-detected hc also records its signal in
 #   meta's backend_detect= line.
+#   Herdr leases its slot before endpoint creation and opens the pane in that
+#   copy where the backend accepts a creation cwd, because a restart restores
+#   the pane's top-level shell cwd.
 #   codex-app is not a known backend yet; docs/codex-app-backend.md owns that
 #   blocked backend contract. Default tmux spawns do not write backend= to meta;
 #   absent backend= means tmux. Orca, cmux, paseo, tern, and hc do not support
@@ -310,10 +313,14 @@
 #   abort checks after closing its endpoint, and captures the screen first.
 #   Once brief submission is attempted, ownership remains for guarded recovery.
 #   The exact returned path is checked for isolation and competing local-home
-#   claims before a child shell enters it with its own TREEHOUSE_DIR, replacing
-#   any inherited parent-slot value. The pane's outer shell stays in the project,
-#   so cwd-based process reaping cannot bypass guarded backend pane cleanup.
-#   Child-shell exit never resets or releases the lease. Teardown holds the same project lock
+#   claims before the pane enters it with its own TREEHOUSE_DIR, replacing any
+#   inherited parent-slot value. Non-Herdr backends keep that entry inside a
+#   child shell: the pane's outer shell stays in the project, so cwd-based
+#   process reaping cannot bypass guarded backend pane cleanup. Herdr instead
+#   moves the top-level shell into the leased copy, because restart recovery
+#   persists that shell's cwd and teardown closes the exact pane before reaping
+#   or returning the copy. Child-shell exit never resets or releases the lease.
+#   Teardown holds the same project lock
 #   through release; relaunch keeps its existing lease and control-lock scope.
 #   Herdr's existing journal recovery also keeps the recorded worktree, with
 #   control/meta locks and the existing session-locked endpoint proof. It never
@@ -1880,6 +1887,8 @@ T3CODE_CREATE_UNCERTAIN=0
 T3CODE_LAUNCH_UNCONFIRMED=0
 T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
+HERDR_POSTLAUNCH_LEASE=0
+HERDR_TASK_ENDPOINT_UNCERTAIN=0
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
 HERDR_PROJECTION_ABORT_TASK_PANE=
@@ -2072,6 +2081,14 @@ spawn_slot_holds_only_spawn_wiring() {
 # The endpoint closes first: its pane shell sits in the leased slot, so the
 # slot is returned only once that shell is proven gone.
 spawn_prelaunch_abort_cleanup() {
+  # A Herdr task pane can exist before its exact target is recorded: a create
+  # call can fail after mutation, and a projected create can be followed by a
+  # setup failure before T is assigned. Until the exact target is known or the
+  # projection cleanup proves the pane gone, that ambiguity keeps the
+  # pre-endpoint lease from being returned automatically.
+  if [ "${HERDR_TASK_ENDPOINT_UNCERTAIN:-0}" = 1 ] && [ -z "${T:-}" ]; then
+    SPAWN_PRELAUNCH_ENDPOINT_GONE=0
+  fi
   if [ "$SPAWN_PRELAUNCH_ENDPOINT" = 1 ]; then
     SPAWN_PRELAUNCH_ENDPOINT=0
     if [ -n "${T:-}" ] && ! spawn_endpoint_close_confirmed; then
@@ -2080,6 +2097,8 @@ spawn_prelaunch_abort_cleanup() {
     elif [ -n "${T:-}" ] && ! spawn_endpoint_proven_absent; then
       SPAWN_PRELAUNCH_ENDPOINT_GONE=0
       echo "warning: aborted spawn of $ID closed its endpoint ${T:-}, but $BACKEND cannot prove the pane is gone; check it by hand" >&2
+    elif [ -n "${T:-}" ]; then
+      SPAWN_PRELAUNCH_ENDPOINT_GONE=1
     fi
   fi
   if [ "$SPAWN_PRELAUNCH_WIRING" = 1 ]; then
@@ -2096,23 +2115,23 @@ spawn_prelaunch_return_lease() {
   if [ "$SPAWN_PRELAUNCH_LEASE" = 1 ]; then
     SPAWN_PRELAUNCH_LEASE=0
     if [ "$SPAWN_FRESH_COMMIT_PENDING" = 1 ]; then
-      echo "warning: lease on $WT retained with receipt $SPAWN_TREEHOUSE_RECEIPT because the task record $STATE/$ID.meta could not be rolled back" >&2
+      echo "warning: the worktree $WT stays leased to $ID after the failed spawn because the task record $STATE/$ID.meta could not be rolled back; receipt $SPAWN_TREEHOUSE_RECEIPT retained - once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
       return 0
     fi
     if [ "$SPAWN_PRELAUNCH_ENDPOINT_GONE" != 1 ]; then
-      echo "warning: lease on $WT retained with receipt $SPAWN_TREEHOUSE_RECEIPT because its endpoint may still be open" >&2
+      echo "warning: the worktree $WT stays leased to $ID after the failed spawn because its endpoint may still be open; receipt $SPAWN_TREEHOUSE_RECEIPT retained - once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
       return 0
     fi
     SPAWN_SLOT_UNEXPECTED=
     if ! spawn_slot_holds_only_spawn_wiring; then
-      echo "warning: lease on $WT retained with receipt $SPAWN_TREEHOUSE_RECEIPT because the slot holds content this spawn did not write${SPAWN_SLOT_UNEXPECTED:+ ($SPAWN_SLOT_UNEXPECTED)}; inspect it before returning the slot" >&2
+      echo "warning: the worktree $WT stays leased to $ID after the failed spawn because the slot holds content this spawn did not write${SPAWN_SLOT_UNEXPECTED:+ ($SPAWN_SLOT_UNEXPECTED)}; receipt $SPAWN_TREEHOUSE_RECEIPT retained - once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
       return 0
     fi
     if [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" != 1 ]; then
       if [ -n "$SPAWN_TREEHOUSE_PROJECT_LOCK" ] && fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
         lock_taken=1
       else
-        echo "warning: lease on $WT retained with receipt $SPAWN_TREEHOUSE_RECEIPT because the project lock was unavailable" >&2
+        echo "warning: the worktree $WT stays leased to $ID after the failed spawn because the project lock was unavailable; receipt $SPAWN_TREEHOUSE_RECEIPT retained - once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
         return 0
       fi
     fi
@@ -2120,7 +2139,7 @@ spawn_prelaunch_return_lease() {
       rm -f "$SPAWN_TREEHOUSE_RECEIPT"
       echo "spawn: returned leased slot $WT after aborted spawn of $ID" >&2
     else
-      echo "warning: treehouse return failed for $WT after aborted spawn of $ID; lease and receipt $SPAWN_TREEHOUSE_RECEIPT retained: $out" >&2
+      echo "warning: treehouse return failed for $WT after aborted spawn of $ID, so the worktree stays leased to $ID; lease and receipt $SPAWN_TREEHOUSE_RECEIPT retained: $out" >&2
     fi
     [ "$lock_taken" != 1 ] || fm_lock_release "$SPAWN_TREEHOUSE_PROJECT_LOCK" || true
   fi
@@ -2201,6 +2220,7 @@ spawn_abort_cleanup() {
       "$HERDR_PROJECTION_ABORT_SESSION" \
       "$HERDR_PROJECTION_ABORT_TASK_PANE" \
       "$HERDR_PROJECTION_ABORT_SEEDED_PANE"; then
+      HERDR_TASK_ENDPOINT_UNCERTAIN=0
       SPAWN_ENDPOINT_CLOSED=1
     fi
   fi
@@ -2313,6 +2333,34 @@ spawn_abort_cleanup() {
     fi
   fi
   spawn_prelaunch_return_lease
+  # Once launch delivery began, the pre-launch lease scope is already closed,
+  # but a failure can still roll back the provisional record before any worker
+  # exists. A durable Herdr lease then needs the same guarded decision teardown
+  # documents: return it only when the exact pane is confirmed gone and the copy
+  # is clean; otherwise keep it and name the release command.
+  if [ "$HERDR_POSTLAUNCH_LEASE" = 1 ] && [ "$status" -ne 0 ] && [ -n "${WT:-}" ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    HERDR_POSTLAUNCH_LEASE=0
+    local herdr_slot_status herdr_return_out herdr_lock_taken=0
+    if [ "$SPAWN_ENDPOINT_CLOSED" = 1 ] && fm_backend_herdr_endpoint_confirmed_gone "${T:-}" &&
+      herdr_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
+      [ -z "$herdr_slot_status" ]; then
+      if [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" = 1 ] ||
+        { [ -n "$SPAWN_TREEHOUSE_PROJECT_LOCK" ] && fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK" && herdr_lock_taken=1; }; then
+        if herdr_return_out=$(cd "$PROJ_ABS" && spawn_treehouse return --force "$WT" 2>&1); then
+          [ -z "${SPAWN_TREEHOUSE_RECEIPT:-}" ] || rm -f "$SPAWN_TREEHOUSE_RECEIPT"
+          echo "spawn: returned leased slot $WT after aborted spawn of $ID" >&2
+        else
+          echo "warning: treehouse return failed for $WT after aborted spawn of $ID, so the worktree stays leased to $ID; once inspected, run 'treehouse return --force $WT' from $PROJ_ABS: $herdr_return_out" >&2
+        fi
+        [ "$herdr_lock_taken" != 1 ] || fm_lock_release "$SPAWN_TREEHOUSE_PROJECT_LOCK" || true
+      else
+        echo "warning: the worktree $WT stays leased to $ID after the failed spawn because the project lock was unavailable; once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+      fi
+    else
+      echo "warning: the worktree $WT stays leased to $ID after the failed spawn; once inspected, run 'treehouse return --force $WT' from $PROJ_ABS" >&2
+    fi
+  fi
   if [ "$SPAWN_META_LOCK_HELD" = 1 ]; then
     SPAWN_META_LOCK_HELD=0
     fm_lock_release "$SPAWN_META_LOCK" || true
@@ -5500,6 +5548,37 @@ validate_spawn_worktree() { # <source> <inspect-target>
   fi
 }
 
+# Herdr creates its pane before the generic post-create entry step, so its
+# fresh task copy must already be leased here: the pane can then start in that
+# copy instead of ever presenting the primary checkout as its top-level shell
+# cwd. Keep the same receipt, claim, and pre-launch rollback contract as the
+# generic lease acquisition below.
+spawn_lease_herdr_copy_before_endpoint() {
+  SPAWN_TREEHOUSE_RECEIPT="$STATE/$ID.treehouse-lease"
+  (
+    set -C
+    : >"$SPAWN_TREEHOUSE_RECEIPT"
+  ) || exit 1
+  if ! (cd "$PROJ_ABS" && spawn_treehouse get --lease --lease-holder "$FM_HOME:$ID") >>"$SPAWN_TREEHOUSE_RECEIPT"; then
+    echo "error: Treehouse lease acquisition failed; retained $SPAWN_TREEHOUSE_RECEIPT for inspection; no automatic return attempted" >&2
+    exit 1
+  fi
+  WT=$(cat "$SPAWN_TREEHOUSE_RECEIPT")
+  echo "spawn: lease receipt $SPAWN_TREEHOUSE_RECEIPT is retained until dispatch commits" >&2
+  [ -n "$WT" ] || {
+    echo "error: treehouse get --lease returned no worktree path; inspect $SPAWN_TREEHOUSE_RECEIPT before recovery; no automatic return attempted" >&2
+    exit 1
+  }
+  validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+  fm_worktree_claims_for_path "$STATE/$ID.meta" "$STATE" "$WT" || exit 1
+  if [ "${#FM_WORKTREE_CLAIMS[@]}" -gt 0 ]; then
+    echo "REFUSED: leased slot $WT is already claimed by ${FM_WORKTREE_CLAIMS[*]}; allocation violated the claim invariant. Lease retained, no reset or return attempted; inspect $SPAWN_TREEHOUSE_RECEIPT." >&2
+    exit 1
+  fi
+  SPAWN_SLOT_LEASED_STATUS=$(spawn_slot_status) && SPAWN_SLOT_LEASED_STATUS_OK=1
+  SPAWN_PRELAUNCH_LEASE=1
+}
+
 # A pooled slot whose only deviation is a submodule gitlink is stale, not dirty:
 # an earlier refresh moved the superproject and left the submodule checkout on
 # the pin the previous base recorded. The refusal still stands and this gate
@@ -5831,6 +5910,10 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
   exit 1
 fi
 
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" = herdr ] && [ -z "$HERDR_RECLAIM_WT" ]; then
+  spawn_lease_herdr_copy_before_endpoint
+fi
+
 W="fm-$ID"
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
@@ -6032,7 +6115,7 @@ else
           FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_projection_reclaim_task \
             "$HERDR_SES" "$HERDR_PRESENTATION_JOURNAL" "$ID" "$HERDR_LABEL_HOME" \
             "$HERDR_RECOVERY_WORKSPACE_ID" "$HERDR_RECOVERY_TAB_ID" "$HERDR_RECOVERY_PANE_ID" \
-            "$HERDR_PARENT_LABEL" "$W" "$PROJ_ABS"
+            "$HERDR_PARENT_LABEL" "$W" "$HERDR_RECLAIM_WT"
           HERDR_RECLAIM_STATUS=$?
           set -e
           case "$HERDR_RECLAIM_STATUS" in
@@ -6088,8 +6171,9 @@ else
           else
             HERDR_PROJECTION_ID=$(fm_backend_herdr_projection_journal_create "$STATE" "$ID") || exit 1
             HERDR_PROJECTION_LABEL=$(fm_backend_herdr_projection_workspace_label "$ID" "$HERDR_PROJECTION_ID")
+            HERDR_TASK_ENDPOINT_UNCERTAIN=1
             if ! FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_projection_create_task \
-              "$PROJ_ABS" "$HERDR_PROJECTION_LABEL" "$W"; then
+              "$PROJ_ABS" "$HERDR_PROJECTION_LABEL" "$W" "$WT"; then
               if [ "${FM_BACKEND_HERDR_PROJECTION_CLEANUP_SAFE:-0}" = 1 ]; then
                 HERDR_PROJECTION_ABORT_CLEANUP=1
                 HERDR_PROJECTION_ABORT_SESSION=$FM_BACKEND_HERDR_PROJECTION_SESSION
@@ -6147,7 +6231,8 @@ else
       HERDR_SEEDED_DEFAULT_TAB_ID=${HERDR_CONTAINER_RAW#*$'\t'}
       HERDR_SES=${CONTAINER%%:*}
       HERDR_WORKSPACE_ID=${CONTAINER#*:}
-      HERDR_TASK_IDS=$(FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_create_task "$CONTAINER" "$W" "$PROJ_ABS" "$HERDR_SEEDED_DEFAULT_TAB_ID") || exit 1
+      HERDR_TASK_ENDPOINT_UNCERTAIN=1
+      HERDR_TASK_IDS=$(FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_create_task "$CONTAINER" "$W" "$WT" "$HERDR_SEEDED_DEFAULT_TAB_ID") || exit 1
       read -r HERDR_TAB_ID HERDR_PANE_ID <<EOF
 $HERDR_TASK_IDS
 EOF
@@ -6157,6 +6242,7 @@ EOF
       exit 1
     fi
     T="$HERDR_SES:$HERDR_PANE_ID"
+    HERDR_TASK_ENDPOINT_UNCERTAIN=0
     ;;
   zellij)
     ZELLIJ_SES=$(fm_backend_zellij_container_ensure) || exit 1
@@ -7058,7 +7144,7 @@ elif [ "$RELAUNCH" -eq 1 ]; then
 elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] && [ "$BACKEND" != t3code ]; then
   if [ -n "$HERDR_RECLAIM_WT" ]; then
     WT=$HERDR_RECLAIM_WT
-  else
+  elif [ "$BACKEND" != herdr ]; then
     # Acquire outside the pane: --lease has a bare-path stdout contract, so the
     # exact provider result is known before any cd, refresh, or worker launch.
     # Preserve the receipt on every failure. Release and even an interactive get
@@ -7087,18 +7173,26 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ] && [ "$BACKEND" != t3co
   fi
   # The slot is now proven this spawn's own, isolated, and unclaimed. Its
   # state now is what an abort must find again, plus only its own wiring.
-  if [ -n "$SPAWN_TREEHOUSE_RECEIPT" ]; then
+  if [ -n "$SPAWN_TREEHOUSE_RECEIPT" ] && [ "$SPAWN_SLOT_LEASED_STATUS_OK" != 1 ]; then
     SPAWN_SLOT_LEASED_STATUS=$(spawn_slot_status) && SPAWN_SLOT_LEASED_STATUS_OK=1
     SPAWN_PRELAUNCH_LEASE=1
   fi
   acquired_wt_real=$(real_path_or_raw "$WT")
-  # Preserve the interactive provider's child-shell boundary: the pane's
-  # outer shell stays in the project while the worker shell owns the slot.
-  # Teardown reaps cwd-owned processes before the backend's focus-safe pane
-  # close; cd in the outer shell would kill the pane before that guard runs.
-  # Exiting this child never returns/resets the lease. Also bind TREEHOUSE_DIR:
-  # Treehouse return without an explicit path prefers it over cwd.
-  lease_command="(cd -- $(shell_quote "$WT") && export TREEHOUSE_DIR=$(shell_quote "$WT") && exec \"\${SHELL:-/bin/sh}\")"
+  if [ "$BACKEND" = herdr ]; then
+    # Herdr restores the pane's top-level shell in its creation cwd, which the
+    # pre-endpoint lease above already made the leased copy. Keep that same
+    # shell as the slot owner: a nested shell leaves stale agent state behind
+    # and is invisible to restart restoration. Teardown closes and confirms the
+    # exact Herdr pane before it reaps cwd-owned processes or returns the copy.
+    lease_command="cd -- $(shell_quote "$WT") && export TREEHOUSE_DIR=$(shell_quote "$WT")"
+  else
+    # Other backends preserve the interactive provider's child-shell boundary:
+    # teardown reaps cwd-owned processes before the backend's focus-safe pane
+    # close, so cd in the outer shell would kill the pane before that guard runs.
+    # Exiting this child never returns/resets the lease. Also bind TREEHOUSE_DIR:
+    # Treehouse return without an explicit path prefers it over cwd.
+    lease_command="(cd -- $(shell_quote "$WT") && export TREEHOUSE_DIR=$(shell_quote "$WT") && exec \"\${SHELL:-/bin/sh}\")"
+  fi
   if [ "$BACKEND" = tmux ]; then
     spawn_lease_entered() {
       local seen
@@ -9183,6 +9277,9 @@ else
   fi
   # Launch delivery begins: from here a worker may run in the slot, so the
   # per-harness gates below own any failure and nothing is rolled back blindly.
+  if [ "$BACKEND" = herdr ] && [ "$SPAWN_PRELAUNCH_LEASE" = 1 ]; then
+    HERDR_POSTLAUNCH_LEASE=1
+  fi
   SPAWN_PRELAUNCH_ENDPOINT=0
   SPAWN_PRELAUNCH_LEASE=0
   SPAWN_PRELAUNCH_WIRING=0
