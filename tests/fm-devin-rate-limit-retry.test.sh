@@ -22,7 +22,8 @@
 # is gone, a retry whose count cannot be recorded, the current log shape whose
 # error response carries no message (from a real session log) next to
 # transient attempt lines and unrelated errors, the "(at HH:MM UTC)" reset, and
-# the pane backstop with its single retry, refusals, and cap.
+# the pane backstop with its single retry, absolute reset, refusals (including
+# a turn that changes during the pane capture), and cap.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -533,7 +534,25 @@ current_shape_turn() {
     '2026-09-24T19:40:45.714897Z  WARN agent_client_protocol::jsonrpc::outgoing_actor: Sending error response id=Str("00000000-0000-4000-8000-000000000003") method=session/prompt error=Error { code: -32010, reason: "Protocol or application error" }'
 }
 NOW_HHMM=$(utc_hhmm "$(date +%s)")
-NEXT_MIN=$(( ($(date +%s) / 60 + 1) * 60 ))
+# next_minute: the epoch of the next whole UTC minute, computed when called.
+next_minute() { printf '%s' $(( ($(date +%s) / 60 + 1) * 60 )); }
+# pane_text <at-epoch> [relative]: a Devin pane showing the rate-limit
+# message wrapped inside a bordered box, as the TUI renders it.
+pane_text() {
+  printf '│ Something went wrong. Reached free model rate limit. Upgrade to Max for │\n│ higher limits. Your limit will reset in %s (at %s UTC). │\n│ Send a message to retry │\n' "${2:-1 second}" "$(utc_hhmm "$1")"
+}
+# The pane backstop captures through fm-peek.sh: this fake prints the home's
+# pane-<task> file, and with arm-during-peek present first starts a new turn,
+# as a prompt submitted while the pane is captured would.
+cat >"$BIN/fm-peek.sh" <<'PEEK'
+#!/usr/bin/env bash
+[ ! -e "$FM_HOME/arm-during-peek" ] ||
+  printf '{}' | FM_DEVIN_RETRY_LOG_DIR="$FM_HOME/logs" "$(dirname "$0")/fm-devin-rate-limit-retry.sh" arm "$FM_STATE_OVERRIDE" "$1" "$FM_HOME" >/dev/null 2>&1
+cat "$FM_HOME/pane-$1"
+PEEK
+chmod +x "$BIN/fm-peek.sh"
+# pane_check <home> <task>: runs the backstop as the stale-worker path does.
+pane_check() { "$RETRY" pane "$1/state" "$2" "$1" </dev/null; }
 
 # 29. The current shape ends a rate-limited turn: one retry after the reset,
 # while the turn's transient attempt lines alone trigger nothing.
@@ -579,12 +598,13 @@ pass "an unrelated turn-ending error does not borrow an earlier rate-limit line"
 # the pane backstop then finds this turn's retry already scheduled.
 H=$(new_home at-reset)
 LOG=$(fake_devin "$H" t1 arm)
-current_shape_turn "$(utc_hhmm $((NEXT_MIN + 120)))" >>"$LOG"
+AT=$(( $(next_minute) + 120 ))
+current_shape_turn "$(utc_hhmm "$AT")" >>"$LOG"
 wait_for 10 "the detection" has_event "$H" detected
 reset=$(sed -n 's/.*"detail":"reset \([0-9]*\)s;.*/\1/p' "$H/state/devin-rate-limit-log.jsonl" | head -1)
-[ "${reset:-0}" -gt 120 ] && [ "$reset" -le 241 ] || fail "the at-time reset must win over '1 second', got '${reset:-}'"
-out=$(printf 'Something went wrong\nReached free model rate limit. Your limit will reset in 1 second (at %s UTC).\n' "$(utc_hhmm $((NEXT_MIN + 120)))" |
-  FM_DEVIN_RETRY_LOG_DIR="$H/logs" "$RETRY" pane "$H/state" t1 "$H") || fail "a scheduled turn's pane check must succeed"
+[ "${reset:-0}" -gt 60 ] && [ "$reset" -le 241 ] || fail "the at-time reset must win over '1 second', got '${reset:-}'"
+pane_text "$AT" >"$H/pane-t1"
+out=$(pane_check "$H" t1) || fail "a scheduled turn's pane check must succeed"
 assert_contains "$out" "already scheduled" "the pane backstop must not schedule a second retry for a detected turn"
 hook "$H" t1 stop
 wait_for 10 "the superseded event" has_event "$H" superseded
@@ -592,48 +612,58 @@ assert_equals 0 "$(sent_count "$H")" "a Stop before the retry is due must cancel
 pass "the at-time reset wins over an understated relative reset, and the backstop adds no second retry"
 
 # 33. The pane backstop: an unarmed turn whose pane shows the rate limit, even
-# wrapped inside a bordered box, gets exactly one scheduled retry; a new
-# prompt supersedes it.
+# wrapped inside a bordered box, gets exactly one scheduled retry, timed to
+# the message's absolute reset rather than its relative figure; a new prompt
+# supersedes it.
 H=$(new_home pane)
 : >"$H/state/t1.status"
 hook "$H" t1 arm
 has_event "$H" unarmed || fail "a turn with no session log must be logged as unarmed"
-PANE_TEXT=$(printf '│ Something went wrong. Reached free model rate limit. Upgrade to Max for │\n│ higher limits. Your limit will reset in 1 second (at %s UTC). │\n│ Send a message to retry │\n' "$(utc_hhmm "$NEXT_MIN")")
-out=$(printf '%s\n' "$PANE_TEXT" | "$RETRY" pane "$H/state" t1 "$H") || fail "the pane backstop must schedule a retry"
+pane_text "$(next_minute)" "1 hour" >"$H/pane-t1"
+out=$(pane_check "$H" t1) || fail "the pane backstop must schedule a retry"
 assert_contains "$out" "scheduled:" "the pane backstop must report the scheduled retry"
 wait_for 10 "the detection" has_event "$H" detected
 grep -q 'retry 1 of 4 due at [0-9]* (from the pane)' "$H/state/devin-rate-limit-log.jsonl" || fail "the backstop retry must count toward the same cap"
-out=$(printf '%s\n' "$PANE_TEXT" | "$RETRY" pane "$H/state" t1 "$H") || fail "a repeat pane check must succeed"
+reset=$(sed -n 's/.*"detail":"reset \([0-9]*\)s;.*/\1/p' "$H/state/devin-rate-limit-log.jsonl" | head -1)
+[ "${reset:-3600}" -le 61 ] || fail "a pane retry must wait for the absolute reset, not restart the relative one, got '${reset:-}'"
+out=$(pane_check "$H" t1) || fail "a repeat pane check must succeed"
 assert_contains "$out" "already scheduled" "a repeat pane check must not schedule a second retry"
 assert_equals 1 "$(grep -c '"event":"detected"' "$H/state/devin-rate-limit-log.jsonl")" "one turn gets one scheduled retry"
 hook "$H" t1 arm
 wait_for 10 "the superseded event" has_event "$H" superseded
 assert_equals 0 "$(sent_count "$H")" "a new prompt must cancel the backstop's retry"
-pass "the pane backstop schedules one retry for an unarmed rate-limited turn"
+pass "the pane backstop schedules one retry for an unarmed rate-limited turn, timed to its absolute reset"
 
-# 34. The pane backstop refuses a pane without the message, a message from
-# before the current turn, a turn that ended normally, and a task whose retry
-# hooks never ran.
+# 34. The pane backstop refuses a task whose retry hooks never ran, a pane
+# without the message, a message from before the current turn, a turn that
+# ended normally, and a turn that changed while its pane was captured.
 H=$(new_home pane-refusals)
-printf 'idle\n' | "$RETRY" pane "$H/state" t1 "$H" 2>/dev/null && fail "a task with no message on its pane must be refused"
-PAST=$(printf 'Reached free model rate limit. Your limit will reset in 1 minute (at %s UTC).\n' "$(utc_hhmm $(( $(date +%s) - 600 )))")
-printf '%s\n' "$PAST" | "$RETRY" pane "$H/state" t1 "$H" 2>/dev/null && fail "a task whose hooks never ran must be refused"
+pane_text "$(next_minute)" >"$H/pane-t1"
+pane_check "$H" t1 2>/dev/null && fail "a task whose hooks never ran must be refused"
 hook "$H" t1 arm
-printf 'nothing here\n' | "$RETRY" pane "$H/state" t1 "$H" 2>/dev/null && fail "a pane without the message must be refused"
-err=$(printf '%s\n' "$PAST" | "$RETRY" pane "$H/state" t1 "$H" 2>&1) && fail "a message that reset before the turn started must be refused"
+printf 'nothing here\n' >"$H/pane-t1"
+pane_check "$H" t1 2>/dev/null && fail "a pane without the message must be refused"
+pane_text "$(( $(date +%s) - 600 ))" "1 minute" >"$H/pane-t1"
+err=$(pane_check "$H" t1 2>&1) && fail "a message that reset before the turn started must be refused"
 assert_contains "$err" "before its current turn started" "the refusal must say the message is older than the turn"
+pane_text "$(next_minute)" >"$H/pane-t1"
+: >"$H/arm-during-peek"
+err=$(pane_check "$H" t1 2>&1) && fail "a turn that changed during the capture must be refused"
+assert_contains "$err" "changed while its pane was read" "the refusal must say the turn changed"
+rm -f "$H/arm-during-peek"
 hook "$H" t1 stop
-err=$(printf '%s\n' "$PANE_TEXT" | "$RETRY" pane "$H/state" t1 "$H" 2>&1) && fail "a turn that ended normally must be refused"
+err=$(pane_check "$H" t1 2>&1) && fail "a turn that ended normally must be refused"
 assert_contains "$err" "ended normally" "the refusal must say the turn ended normally"
 ! has_event "$H" detected || fail "a refused pane check must schedule nothing"
-pass "the pane backstop refuses stale, missing, and finished-turn messages"
+pass "the pane backstop refuses stale, missing, changed, and finished-turn messages"
 
 # 35. A backstop retry runs the same cap: at the cap it sends nothing and
 # raises the keyed blocked line, which a later normal Stop resolves.
 H=$(new_home pane-cap)
 : >"$H/state/t1.status"
 hook "$H" t1 arm
-printf '%s\n' "$PANE_TEXT" | FM_DEVIN_RETRY_MAX=0 "$RETRY" pane "$H/state" t1 "$H" >/dev/null || fail "the capped pane check must still schedule"
+pane_text "$(next_minute)" >"$H/pane-t1"
+FM_DEVIN_RETRY_MAX=0 pane_check "$H" t1 >/dev/null || fail "the capped pane check must still schedule"
 wait_for 10 "the blocked line" grep -q '^blocked \[at=[0-9]*\] \[key=devin-rate-limit\]: ' "$H/state/t1.status"
 assert_equals 0 "$(sent_count "$H")" "a capped backstop retry must send nothing"
 hook "$H" t1 stop

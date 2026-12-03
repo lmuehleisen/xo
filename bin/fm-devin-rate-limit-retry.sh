@@ -69,16 +69,18 @@
 #       `blocked [key=devin-rate-limit]` status line instead; a send that fails
 #       is not counted and appends the same keyed line.
 #   pane (not a hook; the stale-worker backstop)
-#       Reads the worker's captured pane on stdin, for a turn the sentinel
-#       could not watch (unarmed) or missed. When the pane shows Devin's
-#       "Reached free model rate limit ... (at HH:MM UTC)" message for the
-#       current turn - the turn did not end normally, and the reset is not
-#       earlier than the turn's start - it schedules the same single retry,
-#       with the same count, cap, spacing, and supersession, from a detached
-#       `retry` process. Each turn gets at most one scheduled retry, from the
-#       sentinel or this backstop, whichever comes first. Prints the outcome;
-#       exits 1 when nothing was or is scheduled.
-#       bin/fm-rate-limit-retry.sh routes a Devin worker here.
+#       For a turn the sentinel could not watch (unarmed) or missed: reads the
+#       current turn, then captures the worker's pane through bin/fm-peek.sh.
+#       When the pane shows Devin's "Reached free model rate limit ... (at
+#       HH:MM UTC)" message for that turn - the turn did not end normally, the
+#       reset is not earlier than the turn's start, and the turn is still the
+#       same one after the capture - it schedules the same single retry, with
+#       the same count, cap, spacing, and supersession, from a detached
+#       `retry` process. The wait runs to the message's absolute reset time,
+#       since its relative figure counts from when it was rendered. Each turn
+#       gets at most one scheduled retry, from the sentinel or this backstop,
+#       whichever comes first. Prints the outcome; exits 1 when nothing was or
+#       is scheduled. bin/fm-rate-limit-retry.sh routes a Devin worker here.
 #
 # Every arm, detection, retry, cap, and failure is one JSON line in the
 # home-wide <state-dir>/devin-rate-limit-log.jsonl, the evidence for how often
@@ -574,27 +576,33 @@ claim_turn() {  # <token>
   [ -n "$ok" ]
 }
 
-# The pane backstop; see the header. Reads the captured pane on stdin.
+# The pane backstop; see the header. The turn is read before the pane is
+# captured, and claim_turn takes it only while it is still current, so a
+# prompt that arrives after the capture can never inherit its message.
 cmd_pane() {
-  local text msg token start at reset
-  # Wrapped lines and box borders are joined back into one line of text.
-  text=$(LC_ALL=C tr '\n' ' ' | LC_ALL=C sed -e 's/│/ /g' -e 's/┃/ /g' | LC_ALL=C tr -s ' ')
-  msg=$(printf '%s\n' "$text" | LC_ALL=C grep -oE 'Reached free model rate limit[^(]*\([Aa]t [0-9]{1,2}:[0-9]{2} UTC\)' | tail -1)
-  if [ -z "$msg" ] || ! at=$(reset_at_epoch "$msg"); then
-    echo "none: $TASK's pane shows no Devin rate-limit message with its reset time" >&2
-    return 1
-  fi
-  token=$(cat "$DIR/turn" 2>/dev/null) || token=
+  local token start pane text msg at reset
+  token=$(cat "$DIR/turn" 2>/dev/null) || token=''
   case "$token" in
   '')
     echo "none: $TASK has no armed Devin turn; its rate-limit retry hooks never ran" >&2
     return 1
     ;;
   ended.*)
-    echo "none: $TASK's last Devin turn ended normally; the rate-limit message on its pane is older" >&2
+    echo "none: $TASK's last Devin turn ended normally; any rate-limit message on its pane is older" >&2
     return 1
     ;;
   esac
+  if ! pane=$(FM_HOME=$HOME_DIR FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-peek.sh" "$TASK" 60 </dev/null); then
+    echo "none: could not read $TASK's pane" >&2
+    return 1
+  fi
+  # Wrapped lines and box borders are joined back into one line of text.
+  text=$(printf '%s\n' "$pane" | LC_ALL=C tr '\n' ' ' | LC_ALL=C sed -e 's/│/ /g' -e 's/┃/ /g' | LC_ALL=C tr -s ' ')
+  msg=$(printf '%s\n' "$text" | LC_ALL=C grep -oE 'Reached free model rate limit[^(]*\([Aa]t [0-9]{1,2}:[0-9]{2} UTC\)' | tail -1)
+  if [ -z "$msg" ] || ! at=$(reset_at_epoch "$msg"); then
+    echo "none: $TASK's pane shows no Devin rate-limit message with its reset time" >&2
+    return 1
+  fi
   start=${token%%.*}
   case "$start" in '' | *[!0-9]*) start=0 ;; esac
   if [ "$at" -lt "$start" ]; then
@@ -603,13 +611,14 @@ cmd_pane() {
   fi
   if ! claim_turn "$token"; then
     turn_is "$token" || {
-      echo "none: $TASK's Devin turn changed while the pane was read" >&2
+      echo "none: $TASK's Devin turn changed while its pane was read" >&2
       return 1
     }
     echo "waiting: $TASK's retry for this rate-limited turn is already scheduled"
     return 0
   fi
-  reset=$(reset_seconds "$msg")
+  reset=$((at - $(date +%s)))
+  [ "$reset" -gt 0 ] || reset=0
   nohup "$SELF" retry "$STATE" "$TASK" "$HOME_DIR" "$token" "$reset" pane \
     </dev/null >/dev/null 2>&1 &
   echo "scheduled: $TASK's pane shows Devin's rate limit; one automatic retry after the reset in ${reset}s (see $EVENT_LOG)"

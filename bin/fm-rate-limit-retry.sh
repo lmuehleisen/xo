@@ -40,14 +40,11 @@ case "$(sed -n 's/^kind=//p' "$STATE/$ID.meta" | tail -1)" in
   *) echo 'fm-rate-limit-retry: ordinary worker required' >&2; exit 1 ;;
 esac
 # Devin's own retry (bin/fm-devin-rate-limit-retry.sh) owns its schedule:
-# a Devin worker's pane goes to that script's pane backstop, which schedules
-# that retry's single attempt after the stated reset, never this hourly pause.
+# a Devin worker goes to that script's pane backstop, which reads its pane and
+# schedules that retry's single attempt after the stated reset, never this
+# hourly pause.
 if [ "$(sed -n 's/^harness=//p' "$STATE/$ID.meta" | tail -1)" = devin ]; then
-  PANE=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-peek.sh" "$ID" 60) || {
-    echo 'fm-rate-limit-retry: could not read the Devin worker pane' >&2
-    exit 1
-  }
-  if printf '%s\n' "$PANE" | "$SCRIPT_DIR/fm-devin-rate-limit-retry.sh" pane "$STATE" "$ID" "$FM_HOME"; then
+  if "$SCRIPT_DIR/fm-devin-rate-limit-retry.sh" pane "$STATE" "$ID" "$FM_HOME" </dev/null; then
     exit 0
   fi
   exit 1
