@@ -13,6 +13,10 @@
 #     into its own handled/;
 #   - list_dir, ls, read_file/view_file or cat of its own status file and its
 #     own task data folder (writes keep the policy's ordinary write rules);
+#   - the exact own-task completion attestation
+#     `FM_HOME=<this home> [bash] <this home>/bin/fm-captain-hold.sh complete
+#     <this task> --none`, already binding-validated by the shared command
+#     policy (see agy_routine_completion below);
 #   - <code-root>/bin/fm-publish-gate.sh policy, with no redirection;
 #   - native Auto's sandboxed git rev-parse, status, log, diff, show or branch
 #     --show-current whose cwd or -C target is the task worktree, with only
@@ -201,6 +205,30 @@ agy_routine_segment() {  # <cwd> <redir> <target> <command> [args...]
       inbox_ack_move ;;
     *) return 1 ;;
   esac
+}
+
+# The shared command policy has already binding-validated the exact
+# own-task completion (own_task_completion_home_binding in
+# fm-command-policy-lib.sh) and classified it task-completion, with any
+# leading cwd segment the only other segment it permits here. That
+# validation is what binds FM_HOME, the helper, the task id and the
+# physical state/data directories; redirected FM_STATE_OVERRIDE /
+# FM_DATA_OVERRIDE state is refused upstream before this runs. The
+# attestation reads no source, so brief read exclusions do not veto it
+# (the same source-free treatment source_free_command gives it). Any
+# other segment, wrapper, or veto from that analysis keeps native review.
+agy_routine_completion() {
+  [ -z "${REFUSE_REASON:-}" ] && [ -z "${NOT_APPROVABLE:-}" ] \
+    && [ -z "${NEVER_APPROVE:-}" ] \
+    && [ -z "${CREDENTIAL_HOLD:-}" ] && [ -z "${SENSITIVE_HIT:-}" ] || return 1
+  case ",${STATIC_RULE_IDS:-}," in *,task-completion,*) ;; *) return 1 ;; esac
+  local rule
+  local -a rules=()
+  IFS=',' read -ra rules <<< "${STATIC_RULE_IDS:-}"
+  for rule in "${rules[@]}"; do
+    case "$rule" in task-completion|cwd) ;; *) return 1 ;; esac
+  done
+  return 0
 }
 
 agy_routine_command() {
