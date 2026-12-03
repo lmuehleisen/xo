@@ -235,7 +235,7 @@ reset_at_epoch() {  # <text>
 # <second|minute|hour>[s]" and "(at HH:MM UTC)", because the relative figure
 # has been seen to understate it; 60 when neither is stated.
 reset_seconds() {  # <text>
-  local parsed n unit secs= at
+  local parsed n unit secs='' at
   parsed=$(printf '%s' "$1" | sed -nE 's/.*[Rr]eset in ([0-9]+) (second|minute|hour)s?.*/\1 \2/p' | head -1)
   n=${parsed%% *}
   unit=${parsed#* }
@@ -533,7 +533,7 @@ publish_blocked() {  # <token> <reason>
 }
 
 cmd_watch() {
-  local token=$1 log=$2 seen=$3 started now total scan pending= line=
+  local token=$1 log=$2 seen=$3 started now total scan pending='' line=''
   started=$(date +%s)
   while :; do
     sleep "$POLL"
@@ -564,7 +564,7 @@ cmd_watch() {
 # file under the task lock; fails when the turn is no longer current or its
 # retry was already claimed by the sentinel or the pane backstop.
 claim_turn() {  # <token>
-  local locked= ok=
+  local locked='' ok=''
   ! task_lock || locked=1
   if turn_is "$1" && [ "$(cat "$DIR/scheduled" 2>/dev/null)" != "$1" ] &&
     { printf '%s\n' "$1" >"$DIR/scheduled.$$" && mv -f "$DIR/scheduled.$$" "$DIR/scheduled"; } 2>/dev/null; then
