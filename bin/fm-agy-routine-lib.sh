@@ -225,7 +225,7 @@ agy_routine_completion() {
   local rule
   local -a rules=()
   IFS=',' read -ra rules <<< "${STATIC_RULE_IDS:-}"
-  for rule in "${rules[@]}"; do
+  for rule in ${rules[@]+"${rules[@]}"}; do
     case "$rule" in task-completion|cwd) ;; *) return 1 ;; esac
   done
   return 0
