@@ -73,6 +73,7 @@
 #       current turn, then captures the worker's pane through bin/fm-peek.sh.
 #       When the pane shows Devin's "Reached free model rate limit ... (at
 #       HH:MM UTC)" message for that turn - the turn did not end normally, the
+#       message follows the latest firstmate doorbell line on the pane, the
 #       reset is not earlier than the turn's start, and the turn is still the
 #       same one after the capture - it schedules the same single retry, with
 #       the same count, cap, spacing, and supersession, from a detached
@@ -556,21 +557,30 @@ cmd_watch() {
     esac
   done
   if ! claim_turn "$token"; then
-    log_event skipped "rate limit in the session log; this turn's retry was already scheduled or the turn ended"
+    if ! turn_is "$token" || [ -e "$DIR/claimed.$token" ]; then
+      log_event skipped "rate limit in the session log; this turn's retry was already scheduled or the turn ended"
+    else
+      log_event failed "rate limit in the session log, but this turn's retry claim could not be recorded in $DIR; no retry sent"
+      publish_blocked "$token" "Devin stopped on its model rate limit and its automatic retry could not be recorded; send it a message to retry" || true
+    fi
     return 0
   fi
   cmd_retry "$token" "$(reset_seconds "$line")" ""
 }
 
-# Claims <token>'s turn for its one scheduled retry, recorded in the scheduled
-# file under the task lock; fails when the turn is no longer current or its
-# retry was already claimed by the sentinel or the pane backstop.
+# Claims <token>'s turn for its one scheduled retry: creates its claimed.<token>
+# marker exclusively, so only one caller - the sentinel or the pane backstop -
+# ever takes a turn, even when the task lock could not be taken, and removes
+# earlier turns' markers. Fails when the turn is no longer current, it was
+# already claimed, or the marker could not be created.
 claim_turn() {  # <token>
-  local locked='' ok=''
+  local locked='' ok='' f
   ! task_lock || locked=1
-  if turn_is "$1" && [ "$(cat "$DIR/scheduled" 2>/dev/null)" != "$1" ] &&
-    { printf '%s\n' "$1" >"$DIR/scheduled.$$" && mv -f "$DIR/scheduled.$$" "$DIR/scheduled"; } 2>/dev/null; then
+  if turn_is "$1" && (set -C && : >"$DIR/claimed.$1") 2>/dev/null; then
     ok=1
+    for f in "$DIR"/claimed.*; do
+      [ "$f" = "$DIR/claimed.$1" ] || rm -f -- "$f"
+    done
   fi
   [ -z "$locked" ] || task_unlock
   [ -n "$ok" ]
@@ -598,6 +608,13 @@ cmd_pane() {
   fi
   # Wrapped lines and box borders are joined back into one line of text.
   text=$(printf '%s\n' "$pane" | LC_ALL=C tr '\n' ' ' | LC_ALL=C sed -e 's/│/ /g' -e 's/┃/ /g' | LC_ALL=C tr -s ' ')
+  # The pane has no structural turn boundary, but every turn firstmate starts
+  # begins with its own doorbell line (bin/fm-task-inbox-lib.sh,
+  # bin/fm-operational-input.sh), so only text after the latest one shown can
+  # belong to the current turn. The turn-start and turn-binding checks below
+  # cover a turn started any other way.
+  text=${text##*Firstmate instruction waiting}
+  text=${text##*Firstmate operational input waiting}
   msg=$(printf '%s\n' "$text" | LC_ALL=C grep -oE 'Reached free model rate limit[^(]*\([Aa]t [0-9]{1,2}:[0-9]{2} UTC\)' | tail -1)
   if [ -z "$msg" ] || ! at=$(reset_at_epoch "$msg"); then
     echo "none: $TASK's pane shows no Devin rate-limit message with its reset time" >&2
@@ -610,12 +627,16 @@ cmd_pane() {
     return 1
   fi
   if ! claim_turn "$token"; then
-    turn_is "$token" || {
+    if ! turn_is "$token"; then
       echo "none: $TASK's Devin turn changed while its pane was read" >&2
       return 1
-    }
-    echo "waiting: $TASK's retry for this rate-limited turn is already scheduled"
-    return 0
+    fi
+    if [ -e "$DIR/claimed.$token" ]; then
+      echo "waiting: $TASK's retry for this rate-limited turn is already scheduled"
+      return 0
+    fi
+    echo "failed: $TASK's retry claim could not be recorded in $DIR; no retry was scheduled" >&2
+    return 1
   fi
   reset=$((at - $(date +%s)))
   [ "$reset" -gt 0 ] || reset=0

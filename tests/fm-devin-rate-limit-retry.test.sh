@@ -23,7 +23,8 @@
 # error response carries no message (from a real session log) next to
 # transient attempt lines and unrelated errors, the "(at HH:MM UTC)" reset, and
 # the pane backstop with its single retry, absolute reset, refusals (including
-# a turn that changes during the pane capture), and cap.
+# a turn that changes during the pane capture and a message above the latest
+# delivered instruction), cap, unrecordable claim, and exclusive claim.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -669,3 +670,57 @@ assert_equals 0 "$(sent_count "$H")" "a capped backstop retry must send nothing"
 hook "$H" t1 stop
 assert_grep '[key=devin-rate-limit]: Devin finished a turn normally' "$H/state/t1.status" "a normal Stop must resolve the backstop's blocked line"
 pass "a backstop retry at the cap raises and later resolves the keyed blocker"
+
+# 36. Only a message after the latest firstmate doorbell on the pane counts:
+# an earlier turn's message above a delivered instruction is refused, and a
+# message below it is taken.
+H=$(new_home pane-doorbell)
+hook "$H" t1 arm
+DOORBELL=": Firstmate instruction waiting: list \"\$FM_TASK_INBOX\"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/."
+{ pane_text "$(next_minute)"; printf '%s\n' "$DOORBELL"; } >"$H/pane-t1"
+err=$(pane_check "$H" t1 2>&1) && fail "a message above the latest delivered instruction must be refused"
+assert_contains "$err" "shows no Devin rate-limit message" "the refusal must say no current message was found"
+{ pane_text "$(next_minute)"; printf '%s\n' "$DOORBELL"; pane_text "$(next_minute)"; } >"$H/pane-t1"
+out=$(pane_check "$H" t1) || fail "a message below the latest delivered instruction must be taken"
+assert_contains "$out" "scheduled:" "the backstop must schedule for a message in the current turn"
+hook "$H" t1 stop
+pass "the pane backstop counts only a message after the latest delivered instruction"
+
+# 37. A claim that cannot be recorded is reported as a failure, never as an
+# already scheduled retry.
+H=$(new_home pane-unrecordable)
+hook "$H" t1 arm
+pane_text "$(next_minute)" >"$H/pane-t1"
+chmod a-w "$H/state/t1.devin-retry"
+if (: >"$H/state/t1.devin-retry/probe") 2>/dev/null; then
+  rm -f "$H/state/t1.devin-retry/probe"
+  chmod u+w "$H/state/t1.devin-retry"
+  pass "an unrecordable claim fails the backstop (skipped: this user can write read-only directories)"
+else
+  err=$(pane_check "$H" t1 2>&1) && fail "an unrecordable claim must fail the backstop"
+  chmod u+w "$H/state/t1.devin-retry"
+  assert_contains "$err" "could not be recorded" "the failure must say the claim could not be recorded"
+  ! has_event "$H" detected || fail "an unrecordable claim must schedule nothing"
+  hook "$H" t1 stop
+  pass "an unrecordable claim fails the backstop instead of reporting a scheduled retry"
+fi
+
+# 38. With the task lock held by a live holder throughout, two backstop calls
+# at once still schedule exactly one retry for the turn.
+H=$(new_home pane-race)
+hook "$H" t1 arm
+pane_text "$(next_minute)" >"$H/pane-t1"
+hold_lock "$H/state" "$H/state/t1.devin-retry/.lock" 'sleep 30'
+wait_for 5 "the held task lock" lock_present "$H/state/t1.devin-retry/.lock"
+pane_check "$H" t1 >"$H/race-a" 2>&1 &
+RACE_A=$!
+pane_check "$H" t1 >"$H/race-b" 2>&1 &
+RACE_B=$!
+wait "$RACE_A" "$RACE_B"
+kill "$HOLDER" 2>/dev/null || true
+assert_equals 1 "$(cat "$H/race-a" "$H/race-b" | grep -c '^scheduled:')" "exactly one concurrent backstop call may schedule the turn's retry"
+wait_for 10 "the detection" has_event "$H" detected
+sleep 2
+assert_equals 1 "$(grep -c '"event":"detected"' "$H/state/devin-rate-limit-log.jsonl")" "one turn gets one scheduled retry under a held lock"
+hook "$H" t1 stop
+pass "concurrent backstop calls under a held lock schedule one retry"
