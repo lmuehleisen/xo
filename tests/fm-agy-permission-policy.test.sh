@@ -155,6 +155,28 @@ FM_HOME='$dir' bash -c "$dir/bin/fm-captain-hold.sh complete t1 --none"
 'FM_HOME=$dir' '$dir/bin/fm-captain-hold.sh' complete t1 --none
 FM_HOME\\='$dir' '$dir/bin/fm-captain-hold.sh' complete t1 --none
 EOF
+  # The bare helper form shares the task-completion rule without running
+  # the binding, so it must not borrow the allow, even under a redirected
+  # inherited environment; the same holds for the other captain-hold verbs.
+  step=$((step + 1))
+  hook "$policy" pre-tool-use run_command \
+    "'$dir/bin/fm-captain-hold.sh' complete t1 --none" "$step"
+  if [ "$RC" != 0 ] || allowed "$OUT" || ! abstained "$OUT"; then
+    fail "the bare completion form must not receive the routine allow: $OUT"
+  fi
+  step=$((step + 1))
+  FM_STATE_OVERRIDE="$dir/other-state" FM_DATA_OVERRIDE="$dir/other-data" \
+    hook "$policy" pre-tool-use run_command \
+    "'$dir/bin/fm-captain-hold.sh' complete t1 --none" "$step"
+  if [ "$RC" != 0 ] || allowed "$OUT" || ! abstained "$OUT"; then
+    fail "the bare completion form under a redirected environment must not receive the routine allow: $OUT"
+  fi
+  step=$((step + 1))
+  hook "$policy" pre-tool-use run_command \
+    "'$dir/bin/fm-captain-hold.sh' hold t1 --none" "$step"
+  if [ "$RC" != 0 ] || allowed "$OUT" || ! abstained "$OUT"; then
+    fail "a bare captain-hold verb must not receive the routine allow: $OUT"
+  fi
   step=$((step + 1))
   hook "$policy" pre-tool-use run_command \
     "FM_HOME='$dir' bash '$dir/bin/fm-captain-hold.sh' complete t1 --none && echo borrowed" "$step"

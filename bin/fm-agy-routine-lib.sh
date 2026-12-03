@@ -218,6 +218,10 @@ agy_routine_segment() {  # <cwd> <redir> <target> <command> [args...]
 # (the same source-free treatment source_free_command gives it). Any
 # other segment, wrapper, or veto from that analysis keeps native review.
 agy_routine_completion() {
+  # The task-completion rule alone is not proof: approve_plain also assigns
+  # it to bare helper invocations (including hold and verify) that never
+  # ran the binding. Only the dedicated bound signal qualifies.
+  [ "${COMPLETION_HOME_BOUND:-0}" = 1 ] || return 1
   [ -z "${REFUSE_REASON:-}" ] && [ -z "${NOT_APPROVABLE:-}" ] \
     && [ -z "${NEVER_APPROVE:-}" ] \
     && [ -z "${CREDENTIAL_HOLD:-}" ] && [ -z "${SENSITIVE_HIT:-}" ] || return 1
