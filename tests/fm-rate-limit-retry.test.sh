@@ -59,7 +59,11 @@ run_retry >/dev/null 2>&1 && fail "secondmate got worker retry"
 printf 'kind=ship\nharness=devin\n' > "$STATE_TEST/worker.meta"
 # A Devin worker goes to Devin's own retry backstop, never this pause.
 mv "$TMP_ROOT/bin/fm-devin-rate-limit-retry.sh" "$TMP_ROOT/bin/fm-devin-rate-limit-retry.sh.real"
-printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "$1" "$2" "$3" "$4" >> "$FM_HOME/devin-backstop"\n[ "${FM_TEST_BACKSTOP_FAIL:-0}" = 0 ]\n' > "$TMP_ROOT/bin/fm-devin-rate-limit-retry.sh"
+cat > "$TMP_ROOT/bin/fm-devin-rate-limit-retry.sh" <<'BACKSTOP'
+#!/usr/bin/env bash
+printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" >> "$FM_HOME/devin-backstop"
+[ "${FM_TEST_BACKSTOP_FAIL:-0}" = 0 ]
+BACKSTOP
 chmod +x "$TMP_ROOT/bin/fm-devin-rate-limit-retry.sh"
 size=$(wc -c < "$STATE_TEST/worker.status")
 run_retry >/dev/null 2>&1 || fail "Devin backstop hand-off refused"
