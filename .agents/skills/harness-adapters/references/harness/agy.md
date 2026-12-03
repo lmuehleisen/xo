@@ -71,13 +71,16 @@ Manual remains an explicit native-review choice, but both worker modes refuse pr
 Secondmates retain their separate primary integration.
 
 [`fm-agy-permission-policy.sh`](../../../../../bin/fm-agy-permission-policy.sh) owns exact task roots, protected wiring/instructions, credential metadata, force/publication and brief-scope constraints.
-[`fm-agy-routine-lib.sh`](../../../../../bin/fm-agy-routine-lib.sh) owns the exact routine allowance the policy answers with `allow`: own-task status, steering and data operations, the home's read-only publication-policy print, and native Auto's sandboxed read-only Git in the worktree, whose metadata forms stay routine under brief read exclusions while file contents keep their scope review.
+[`fm-agy-routine-lib.sh`](../../../../../bin/fm-agy-routine-lib.sh) owns the exact routine allowance the policy answers with `allow`: own-task status, steering and data operations, the exact binding-validated own-task completion attestation, the home's read-only publication-policy print, and native Auto's sandboxed read-only Git in the worktree, whose metadata forms stay routine under brief read exclusions while file contents keep their scope review.
 agy instructs its model to try every command inside the sandbox first, and the status file lies outside every grant, so the worker's launch brief directs `BypassSandbox` for the status append; the allowance covers that exact append.
 Every segment of a compound must qualify.
 Other calls retain review without a Firstmate worker judge or reusable judge approval; foreign home paths, publication commands and other sandbox overrides do not inherit the allowance.
 Static command analysis cannot establish what every opaque program will do and is not an OS security boundary.
 
 ### Native pending decisions
+
+Workers cannot see native approval panels, so never ask a worker whether a permission or approval prompt appeared.
+When firstmate reads a finished agy worker, source prompt facts from `state/agy-permission-log.jsonl` and the native decision records (retained candidates and pending decisions) instead of the worker's report.
 
 The watcher turns a complete live command panel into a durable keyed decision only when it matches one exact outstanding hook input.
 The policy owner's `approve`, `decline` and `resume` verbs own one-shot choices and cancellation reconciliation; read that script's header before resolving a native key.

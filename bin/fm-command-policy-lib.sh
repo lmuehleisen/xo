@@ -1973,6 +1973,7 @@ analyze_segment() {
     if [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
       if [ "$k" = 0 ] && own_task_completion_home_binding; then
         completion_home_binding=1
+        COMPLETION_HOME_BOUND=1
       else
         no_approve "environment assignment"
       fi
@@ -3431,6 +3432,8 @@ evaluate_exec() {
   # shellcheck disable=SC2034 # CREDENTIAL_HOLD is an output read by both sourcing adapters.
   CREDENTIAL_TRACE=0 CREDENTIAL_HOLD=''
   CREDENTIAL_CONTEXT='' CREDENTIAL_CATEGORY=ordinary STATIC_RULE_IDS=''
+  # shellcheck disable=SC2034 # output global; the agy adapter reads it after evaluate_exec.
+  COMPLETION_HOME_BOUND=0
   FETCH_FILES=''
   analyze_command "$1" "$start_cwd"
   while [ "$q" -lt "${#NESTED[@]}" ] && [ "$q" -lt 32 ]; do

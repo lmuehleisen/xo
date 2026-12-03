@@ -690,7 +690,7 @@ case "$EVENT" in
       AGY_ROUTINE_READ_LIMITED=0
       [ -z "$(brief_read_constraints)" ] || AGY_ROUTINE_READ_LIMITED=1
       case "$TOOL" in
-        run_command) if agy_routine_command; then routine=1; fi ;;
+        run_command) if agy_routine_command || agy_routine_completion; then routine=1; fi ;;
         read_file|view_file)
           case "$FILE_PATH" in /*) if agy_routine_read_path "$FILE_PATH" '' file; then routine=1; fi ;; esac ;;
         list_dir)

@@ -127,8 +127,8 @@ test_worker_completion_home_binding() {
   while IFS= read -r cmd; do
     step=$((step + 1))
     hook "$policy" pre-tool-use run_command "$cmd" "$step"
-    if [ "$RC" != 0 ] || ! abstained "$OUT"; then
-      fail "exact own-home completion must retain native review: $OUT"
+    if [ "$RC" != 0 ] || ! allowed "$OUT"; then
+      fail "exact own-home completion must receive the routine allow without native review: $OUT"
     fi
     tail -1 "$dir/state/agy-permission-log.jsonl" \
       | jq -e '.decision == "approve" and .decider == "policy"' >/dev/null \
@@ -139,6 +139,8 @@ FM_HOME='$dir' bash '$dir/bin/fm-captain-hold.sh' complete t1 --none
 EOF
   [ -z "$(find "$dir/state/t1.agy-permission-pending" -maxdepth 1 -name '*.pending' -print 2>/dev/null)" ] \
     || fail 'static completion must not leave a held-call marker'
+  [ -z "$(find "$dir/state/t1.agy-permission-pending" -maxdepth 1 -name '*.candidate' -print 2>/dev/null)" ] \
+    || fail 'routine-allowed completion must not retain a native candidate'
   while IFS= read -r cmd; do
     step=$((step + 1))
     hook "$policy" pre-tool-use run_command "$cmd" "$step"
@@ -153,11 +155,39 @@ FM_HOME='$dir' bash -c "$dir/bin/fm-captain-hold.sh complete t1 --none"
 'FM_HOME=$dir' '$dir/bin/fm-captain-hold.sh' complete t1 --none
 FM_HOME\\='$dir' '$dir/bin/fm-captain-hold.sh' complete t1 --none
 EOF
+  # The bare helper form shares the task-completion rule without running
+  # the binding, so it must not borrow the allow, even under a redirected
+  # inherited environment; the same holds for the other captain-hold verbs.
+  step=$((step + 1))
+  hook "$policy" pre-tool-use run_command \
+    "'$dir/bin/fm-captain-hold.sh' complete t1 --none" "$step"
+  if [ "$RC" != 0 ] || allowed "$OUT" || ! abstained "$OUT"; then
+    fail "the bare completion form must not receive the routine allow: $OUT"
+  fi
+  step=$((step + 1))
+  FM_STATE_OVERRIDE="$dir/other-state" FM_DATA_OVERRIDE="$dir/other-data" \
+    hook "$policy" pre-tool-use run_command \
+    "'$dir/bin/fm-captain-hold.sh' complete t1 --none" "$step"
+  if [ "$RC" != 0 ] || allowed "$OUT" || ! abstained "$OUT"; then
+    fail "the bare completion form under a redirected environment must not receive the routine allow: $OUT"
+  fi
+  step=$((step + 1))
+  hook "$policy" pre-tool-use run_command \
+    "'$dir/bin/fm-captain-hold.sh' hold t1 --none" "$step"
+  if [ "$RC" != 0 ] || allowed "$OUT" || ! abstained "$OUT"; then
+    fail "a bare captain-hold verb must not receive the routine allow: $OUT"
+  fi
+  step=$((step + 1))
+  hook "$policy" pre-tool-use run_command \
+    "FM_HOME='$dir' bash '$dir/bin/fm-captain-hold.sh' complete t1 --none && echo borrowed" "$step"
+  if [ "$RC" != 0 ] || allowed "$OUT"; then
+    fail "a compound must not borrow the routine completion allow: $OUT"
+  fi
   step=$((step + 1))
   FM_STATE_OVERRIDE="$dir/state" hook "$policy" pre-tool-use run_command \
     "FM_HOME='$dir' '$dir/bin/fm-captain-hold.sh' complete t1 --none" "$step"
-  if [ "$RC" != 0 ] || ! abstained "$OUT"; then
-    fail "matching inherited state must preserve native Auto completion: $OUT"
+  if [ "$RC" != 0 ] || ! allowed "$OUT"; then
+    fail "matching inherited state must preserve the routine-allowed completion: $OUT"
   fi
   mkdir -p "$dir/other-state"
   step=$((step + 1))
@@ -179,8 +209,8 @@ EOF
   step=$((step + 1))
   FM_DATA_OVERRIDE="$dir/relocated" hook "$dir/state/t1.relocated.json" pre-tool-use run_command \
     "FM_HOME='$dir' '$dir/bin/fm-captain-hold.sh' complete t1 --none" "$step"
-  if [ "$RC" != 0 ] || ! abstained "$OUT"; then
-    fail "recorded relocated data must preserve native Auto completion: $OUT"
+  if [ "$RC" != 0 ] || ! allowed "$OUT"; then
+    fail "recorded relocated data must preserve the routine-allowed completion: $OUT"
   fi
   tail -1 "$dir/state/agy-permission-log.jsonl" \
     | jq -e '.decision == "approve" and .decider == "policy"' >/dev/null \
@@ -190,7 +220,7 @@ EOF
   step=$((step + 1))
   hook "$policy" pre-tool-use run_command \
     "FM_HOME='$dir' bash '$dir/bin/fm-captain-hold.sh' complete t1 --none" "$step"
-  statically_approved "$OUT" "$policy" \
+  allowed "$OUT" \
     || fail "read exclusions must not hold the exact bound completion attestation: $OUT"
   step=$((step + 1))
   hook "$policy" pre-tool-use run_command \
@@ -203,7 +233,7 @@ EOF
   if [ "$RC" != 0 ] || ! denied "$OUT" 'explicit recovery'; then
     fail "a completion binding must not reactivate a retired policy: $OUT"
   fi
-  pass 'fm-agy-permission-policy: exact own-home completion is static; other bindings and quoted commands reach native Auto'
+  pass 'fm-agy-permission-policy: exact own-home completion is routine-allowed; other bindings and quoted commands reach native Auto'
 }
 
 test_names_only_worktree_listing() {
