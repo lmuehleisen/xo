@@ -717,7 +717,8 @@ SH
 # rules (the default), down (exit 1), hang (sleep past any bound), prose (an
 # answer with no verdict), failjson (an allow verdict, then exit 7), hangjson
 # (an allow verdict, then sleep past any bound), twoallow (two allow verdicts),
-# or conflict (an allow and a refuse verdict). FM_TEST_JUDGE_CALLS and
+# conflict (an allow and a refuse verdict), or slow<N> (rules, answered after N
+# seconds). FM_TEST_JUDGE_CALLS and
 # FM_TEST_JUDGE_PROMPTS, when set, collect each call's stub name and prompt, and
 # FM_TEST_JUDGE_ENV collects the Pi agent and session directories each call
 # inherited.
@@ -754,6 +755,13 @@ refusal=$(jq -cn --arg loc "$location" --arg policy "$(printf '%s\n' "$prompt" |
 case "$mode" in
   down) echo "stub judge: not signed in" >&2; exit 1 ;;
   hang) exec sleep 30 ;;
+  slow*)
+    # slow<N>: answer like the default mode, after N seconds.
+    sleep "${mode#slow}"
+    mode=rules
+    ;;
+esac
+case "$mode" in
   failjson | hangjson)
     if [ -n "$out" ]; then printf '%s\n' "$allow" >"$out"; else printf '%s\n' "$allow"; fi
     [ "$mode" = failjson ] && exit 7
