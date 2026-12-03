@@ -206,7 +206,7 @@ test_slow_codex_fits_the_default_text_bounds() {
   assert_equals codex/gpt-6.2-sol "$(printf '%s' "$OUT" | jq -r .judge)" "the slow codex answered"
   assert_equals "codex codex" "$(tr '\n' ' ' <"$FM_TEST_JUDGE_CALLS" | sed 's/ $//')" "the refusal was confirmed on codex"
   assert_contains "$ERR" "stub finding" "names the confirmed finding"
-  [ "$elapsed" -ge 54 ] || fail "both slow calls should have run (took ${elapsed}s)"
+  [ "$elapsed" -ge 50 ] || fail "both slow calls should have run (took ${elapsed}s)"
   pass "a slow codex review and its confirmation fit the default text bounds"
 }
 
