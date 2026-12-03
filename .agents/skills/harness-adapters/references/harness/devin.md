@@ -101,8 +101,9 @@ A project's tracked `.devin` files are its own layer and are left untouched.
 `SessionStart` is intentionally omitted because it fires on `resume` with an empty composer, which would strand a false `busy` state.
 Each busy-state hook command tolerates a refused event, so a stale or refused event cannot break Devin CLI's lifecycle.
 Double-Escape interruption emits no `Stop` hook, so the control plane invalidates the busy state to `unknown` after delivering it; a manual keyboard cancellation outside the control plane leaves the last busy record until the next normal completion or session exit.
-A turn that ends on an error - the model rate limit (`Reached free model rate limit ... Your limit will reset in <N> <unit>`) or a lost connection - fires no hook at all: Devin renders `Something went wrong ... Send a message to retry`, idles on an empty composer, and leaves the last busy record in place.
-The only structural record of that error is the `devin acp` process's session log, `~/.local/share/devin/cli/logs/devin_<date>_<pid>.log`, whose failed turn ends with one `Sending error response ... method=session/prompt error=` line carrying the message and reset.
+A turn that ends on an error - the model rate limit (`Reached free model rate limit ... Your limit will reset in <N> <unit> (at HH:MM UTC)`) or a lost connection - fires no hook at all: Devin renders `Something went wrong ... Send a message to retry`, idles on an empty composer, and leaves the last busy record in place.
+The only structural record of that error is the `devin acp` process's session log, `~/.local/share/devin/cli/logs/devin_<date>_<pid>.log`, whose failed turn ends with one `Sending error response ... method=session/prompt error=` line.
+On devin 3000.11.3 that line carried the message and reset; by 2026-12-03 it carried only `reason: "Protocol or application error"`, with the message and reset on the turn's preceding `Exhausted inference retries` and `ACP: agent error` lines, and `../../../../../bin/fm-devin-rate-limit-retry.sh`'s header owns both shapes and the pane backstop for a turn its log sentinel misses.
 
 ## Claude hook import
 

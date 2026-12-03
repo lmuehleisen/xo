@@ -9,6 +9,8 @@
 # escalate this known provider wait between its hourly probes.
 # The existing watcher/away daemon owns timed-pause wakes; no helper sleeps.
 # A newer worker status supersedes this pause and stops its retry schedule.
+# A Devin worker is handed to bin/fm-devin-rate-limit-retry.sh's pane
+# backstop instead (see that header); no hourly pause is written for it.
 # Models, providers, lifecycle, and merge authority are never changed here.
 # FM_RATE_LIMIT_RETRY_SECS overrides 3600 seconds (positive integer).
 set -eu
@@ -37,8 +39,17 @@ case "$(sed -n 's/^kind=//p' "$STATE/$ID.meta" | tail -1)" in
   ship|scout) ;;
   *) echo 'fm-rate-limit-retry: ordinary worker required' >&2; exit 1 ;;
 esac
+# Devin's own retry (bin/fm-devin-rate-limit-retry.sh) owns its schedule:
+# a Devin worker's pane goes to that script's pane backstop, which schedules
+# that retry's single attempt after the stated reset, never this hourly pause.
 if [ "$(sed -n 's/^harness=//p' "$STATE/$ID.meta" | tail -1)" = devin ]; then
-  echo 'fm-rate-limit-retry: Devin hook already owns its retry schedule' >&2
+  PANE=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-peek.sh" "$ID" 60) || {
+    echo 'fm-rate-limit-retry: could not read the Devin worker pane' >&2
+    exit 1
+  }
+  if printf '%s\n' "$PANE" | "$SCRIPT_DIR/fm-devin-rate-limit-retry.sh" pane "$STATE" "$ID" "$FM_HOME"; then
+    exit 0
+  fi
   exit 1
 fi
 fm_lease_guard "$ID" 'rate-limit retry'

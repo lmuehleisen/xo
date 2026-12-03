@@ -78,7 +78,7 @@ On each due recheck, inspect current state: if the same limit still holds, run t
 Never change a model or provider automatically.
 A retry or delivery failure is actionable recovery evidence; an unchanged limit before the next retry is a quiet wait, not another blocker or credential request.
 Do not register a limit pause over an unrelated open decision, failed task, or finished delivery.
-Devin's existing hook-driven rate-limit retry remains its owner; do not add this schedule alongside it.
+Devin's existing hook-driven rate-limit retry remains its owner: for a Devin worker the same command hands its pane to that retry's backstop, which schedules its single retry after the stated reset instead of an hourly pause.
 
 ## Supervisor park
 

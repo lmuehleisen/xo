@@ -19,7 +19,10 @@
 # task with no status file yet, a status line that cannot be written, and a
 # retire whose resolved line cannot be written, state an earlier retire left
 # under its retiring name by a dead or live pid, a retire after the status log
-# is gone, and a retry whose count cannot be recorded.
+# is gone, a retry whose count cannot be recorded, the current log shape whose
+# error response carries no message (from a real session log) next to
+# transient attempt lines and unrelated errors, the "(at HH:MM UTC)" reset, and
+# the pane backstop with its single retry, refusals, and cap.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -509,3 +512,130 @@ else
   hook "$H" t1 stop
   pass "a retry whose count cannot be recorded is not sent and raises the blocker"
 fi
+
+# The current Devin log shape, from a real session log (ids and times replaced): the
+# session/prompt error response carries no message, and the message with its
+# reset is on the turn's preceding exhausted-retries and ACP agent error lines.
+# utc_hhmm <epoch>: that time as HH:MM UTC.
+utc_hhmm() { date -u -r "$1" +%H:%M 2>/dev/null || date -u -d "@$1" +%H:%M; }
+# current_shape_turn <at-HH:MM> [transient-only]: a turn that ends on the rate
+# limit in the current shape; with transient-only, only its retried attempts.
+current_shape_turn() {
+  local msg="Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 1 second (at $1 UTC)."
+  printf '%s\n' \
+    "2026-09-24T19:40:45.426848Z  WARN affogato::agent::control_loop: attempt=1 max=3 error=Inference(ServerError(message=$msg)) Transient inference error; retrying on next iteration" \
+    "2026-09-24T19:40:45.558631Z  WARN affogato::agent::control_loop: attempt=2 max=3 error=Inference(ServerError(message=$msg)) Transient inference error; retrying on next iteration"
+  [ "${2-}" = transient-only ] && return 0
+  printf '%s\n' \
+    "2026-09-24T19:40:45.682895Z ERROR affogato::agent::control_loop: attempts=3 error=Inference(ServerError(message=$msg)) Exhausted inference retries; stopping turn" \
+    "2026-09-24T19:40:45.684675Z  WARN chisel_core::translator: ACP: agent error (Unavailable): $msg" \
+    "2026-09-24T19:40:45.714854Z  WARN chisel_core::translator: ACP: agent error (Unavailable): $msg" \
+    '2026-09-24T19:40:45.714897Z  WARN agent_client_protocol::jsonrpc::outgoing_actor: Sending error response id=Str("00000000-0000-4000-8000-000000000003") method=session/prompt error=Error { code: -32010, reason: "Protocol or application error" }'
+}
+NOW_HHMM=$(utc_hhmm "$(date +%s)")
+NEXT_MIN=$(( ($(date +%s) / 60 + 1) * 60 ))
+
+# 29. The current shape ends a rate-limited turn: one retry after the reset,
+# while the turn's transient attempt lines alone trigger nothing.
+H=$(new_home current-shape)
+: >"$H/state/t1.status"
+LOG=$(fake_devin "$H" t1 arm)
+current_shape_turn "$NOW_HHMM" transient-only >>"$LOG"
+sleep 3
+! has_event "$H" detected || fail "transient attempt lines must not be detected as a turn end"
+current_shape_turn "$NOW_HHMM" | tail -4 >>"$LOG"
+wait_for 15 "the retry send" sent_at_least "$H" 1
+assert_grep '"detail":"reset 1s; retry 1 of 4' "$H/state/devin-rate-limit-log.jsonl" "the current shape must yield its stated reset"
+assert_equals 1 "$(sent_count "$H")" "the current shape must send exactly one retry"
+pass "the current log shape ends a rate-limited turn, and transient attempts alone do not"
+
+# 30. The current shape split across the sentinel's polls still detects, and
+# a turn whose only error lines are ACP lines before its error response - as
+# a turn that fails without retrying is written - also detects.
+H=$(new_home current-shape-split)
+LOG=$(fake_devin "$H" t1 arm)
+current_shape_turn "$NOW_HHMM" | sed -n 4p >>"$LOG"
+sleep 3
+! has_event "$H" detected || fail "an ACP rate-limit line without its error response must not end the turn"
+current_shape_turn "$NOW_HHMM" | tail -1 >>"$LOG"
+wait_for 15 "the retry send" sent_at_least "$H" 1
+pass "an ACP rate-limit line followed by a later error response detects across polls"
+
+# 31. An error response after an unrelated agent error does not borrow an
+# earlier rate-limit line.
+H=$(new_home current-shape-other)
+LOG=$(fake_devin "$H" t1 arm)
+{
+  current_shape_turn "$NOW_HHMM" | sed -n 3p
+  printf '%s\n' '2026-09-24T19:40:45.684675Z  WARN chisel_core::translator: ACP: agent error (Unavailable): Connection error, send a message to continue retrying'
+  current_shape_turn "$NOW_HHMM" | tail -1
+} >>"$LOG"
+sleep 3
+! has_event "$H" detected || fail "a connection error after a rate-limit line must not be detected"
+hook "$H" t1 stop
+pass "an unrelated turn-ending error does not borrow an earlier rate-limit line"
+
+# 32. The "(at HH:MM UTC)" reset wins over an understated relative reset, and
+# the pane backstop then finds this turn's retry already scheduled.
+H=$(new_home at-reset)
+LOG=$(fake_devin "$H" t1 arm)
+current_shape_turn "$(utc_hhmm $((NEXT_MIN + 120)))" >>"$LOG"
+wait_for 10 "the detection" has_event "$H" detected
+reset=$(sed -n 's/.*"detail":"reset \([0-9]*\)s;.*/\1/p' "$H/state/devin-rate-limit-log.jsonl" | head -1)
+[ "${reset:-0}" -gt 120 ] && [ "$reset" -le 241 ] || fail "the at-time reset must win over '1 second', got '${reset:-}'"
+out=$(printf 'Something went wrong\nReached free model rate limit. Your limit will reset in 1 second (at %s UTC).\n' "$(utc_hhmm $((NEXT_MIN + 120)))" |
+  FM_DEVIN_RETRY_LOG_DIR="$H/logs" "$RETRY" pane "$H/state" t1 "$H") || fail "a scheduled turn's pane check must succeed"
+assert_contains "$out" "already scheduled" "the pane backstop must not schedule a second retry for a detected turn"
+hook "$H" t1 stop
+wait_for 10 "the superseded event" has_event "$H" superseded
+assert_equals 0 "$(sent_count "$H")" "a Stop before the retry is due must cancel it"
+pass "the at-time reset wins over an understated relative reset, and the backstop adds no second retry"
+
+# 33. The pane backstop: an unarmed turn whose pane shows the rate limit, even
+# wrapped inside a bordered box, gets exactly one scheduled retry; a new
+# prompt supersedes it.
+H=$(new_home pane)
+: >"$H/state/t1.status"
+hook "$H" t1 arm
+has_event "$H" unarmed || fail "a turn with no session log must be logged as unarmed"
+PANE_TEXT=$(printf '│ Something went wrong. Reached free model rate limit. Upgrade to Max for │\n│ higher limits. Your limit will reset in 1 second (at %s UTC). │\n│ Send a message to retry │\n' "$(utc_hhmm "$NEXT_MIN")")
+out=$(printf '%s\n' "$PANE_TEXT" | "$RETRY" pane "$H/state" t1 "$H") || fail "the pane backstop must schedule a retry"
+assert_contains "$out" "scheduled:" "the pane backstop must report the scheduled retry"
+wait_for 10 "the detection" has_event "$H" detected
+grep -q 'retry 1 of 4 due at [0-9]* (from the pane)' "$H/state/devin-rate-limit-log.jsonl" || fail "the backstop retry must count toward the same cap"
+out=$(printf '%s\n' "$PANE_TEXT" | "$RETRY" pane "$H/state" t1 "$H") || fail "a repeat pane check must succeed"
+assert_contains "$out" "already scheduled" "a repeat pane check must not schedule a second retry"
+assert_equals 1 "$(grep -c '"event":"detected"' "$H/state/devin-rate-limit-log.jsonl")" "one turn gets one scheduled retry"
+hook "$H" t1 arm
+wait_for 10 "the superseded event" has_event "$H" superseded
+assert_equals 0 "$(sent_count "$H")" "a new prompt must cancel the backstop's retry"
+pass "the pane backstop schedules one retry for an unarmed rate-limited turn"
+
+# 34. The pane backstop refuses a pane without the message, a message from
+# before the current turn, a turn that ended normally, and a task whose retry
+# hooks never ran.
+H=$(new_home pane-refusals)
+printf 'idle\n' | "$RETRY" pane "$H/state" t1 "$H" 2>/dev/null && fail "a task with no message on its pane must be refused"
+PAST=$(printf 'Reached free model rate limit. Your limit will reset in 1 minute (at %s UTC).\n' "$(utc_hhmm $(( $(date +%s) - 600 )))")
+printf '%s\n' "$PAST" | "$RETRY" pane "$H/state" t1 "$H" 2>/dev/null && fail "a task whose hooks never ran must be refused"
+hook "$H" t1 arm
+printf 'nothing here\n' | "$RETRY" pane "$H/state" t1 "$H" 2>/dev/null && fail "a pane without the message must be refused"
+err=$(printf '%s\n' "$PAST" | "$RETRY" pane "$H/state" t1 "$H" 2>&1) && fail "a message that reset before the turn started must be refused"
+assert_contains "$err" "before its current turn started" "the refusal must say the message is older than the turn"
+hook "$H" t1 stop
+err=$(printf '%s\n' "$PANE_TEXT" | "$RETRY" pane "$H/state" t1 "$H" 2>&1) && fail "a turn that ended normally must be refused"
+assert_contains "$err" "ended normally" "the refusal must say the turn ended normally"
+! has_event "$H" detected || fail "a refused pane check must schedule nothing"
+pass "the pane backstop refuses stale, missing, and finished-turn messages"
+
+# 35. A backstop retry runs the same cap: at the cap it sends nothing and
+# raises the keyed blocked line, which a later normal Stop resolves.
+H=$(new_home pane-cap)
+: >"$H/state/t1.status"
+hook "$H" t1 arm
+printf '%s\n' "$PANE_TEXT" | FM_DEVIN_RETRY_MAX=0 "$RETRY" pane "$H/state" t1 "$H" >/dev/null || fail "the capped pane check must still schedule"
+wait_for 10 "the blocked line" grep -q '^blocked \[at=[0-9]*\] \[key=devin-rate-limit\]: ' "$H/state/t1.status"
+assert_equals 0 "$(sent_count "$H")" "a capped backstop retry must send nothing"
+hook "$H" t1 stop
+assert_grep '[key=devin-rate-limit]: Devin finished a turn normally' "$H/state/t1.status" "a normal Stop must resolve the backstop's blocked line"
+pass "a backstop retry at the cap raises and later resolves the keyed blocker"
