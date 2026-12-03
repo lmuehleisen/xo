@@ -1888,6 +1888,7 @@ T3CODE_LAUNCH_UNCONFIRMED=0
 T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
 HERDR_POSTLAUNCH_LEASE=0
+HERDR_POSTLAUNCH_LEASE_HEAD=
 HERDR_TASK_ENDPOINT_UNCERTAIN=0
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
@@ -2336,14 +2337,17 @@ spawn_abort_cleanup() {
   # Once launch delivery began, the pre-launch lease scope is already closed,
   # but a failure can still roll back the provisional record before any worker
   # exists. A durable Herdr lease then needs the same guarded decision teardown
-  # documents: return it only when the exact pane is confirmed gone and the copy
-  # is clean; otherwise keep it and name the release command.
+  # documents: return it only when the exact pane is confirmed gone, HEAD is
+  # unchanged since launch, and the copy has no uncommitted or ignored content;
+  # otherwise keep it and name the release command.
   if [ "$HERDR_POSTLAUNCH_LEASE" = 1 ] && [ "$status" -ne 0 ] && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     HERDR_POSTLAUNCH_LEASE=0
-    local herdr_slot_status herdr_return_out herdr_lock_taken=0
+    local herdr_slot_status herdr_return_out herdr_head herdr_lock_taken=0
     if [ "$SPAWN_ENDPOINT_CLOSED" = 1 ] && fm_backend_herdr_endpoint_confirmed_gone "${T:-}" &&
-      herdr_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
+      herdr_head=$(git -C "$WT" rev-parse HEAD 2>/dev/null) &&
+      [ "$herdr_head" = "$HERDR_POSTLAUNCH_LEASE_HEAD" ] &&
+      herdr_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all --ignored=matching 2>/dev/null) &&
       [ -z "$herdr_slot_status" ]; then
       if [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" = 1 ] ||
         { [ -n "$SPAWN_TREEHOUSE_PROJECT_LOCK" ] && fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK" && herdr_lock_taken=1; }; then
@@ -9279,6 +9283,7 @@ else
   # per-harness gates below own any failure and nothing is rolled back blindly.
   if [ "$BACKEND" = herdr ] && [ "$SPAWN_PRELAUNCH_LEASE" = 1 ]; then
     HERDR_POSTLAUNCH_LEASE=1
+    HERDR_POSTLAUNCH_LEASE_HEAD=$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)
   fi
   SPAWN_PRELAUNCH_ENDPOINT=0
   SPAWN_PRELAUNCH_LEASE=0
