@@ -4,7 +4,7 @@
 # it as native Devin hooks in the worker's private config.
 #
 # Usage: fm-devin-rate-limit-retry.sh <event> <state-dir> <task-id> <fm-home>
-#   events: arm | stop | end | retire | watch (internal)
+#   events: arm | stop | end | retire | pane | watch, retry (internal)
 #
 # Why a sentinel: when Devin's model returns "Reached free model rate limit
 # ... Your limit will reset in <N> <unit>" three times in a row, Devin stops
@@ -15,8 +15,18 @@
 # only structural record of it is Devin's own session log,
 # ~/.local/share/devin/cli/logs/devin_<date>_<pid>.log, written by the
 # `devin acp` process that also runs the hooks, where the failed turn ends
-# with one `Sending error response ... method=session/prompt error=` line
-# carrying the same message, reset time included.
+# with one `Sending error response ... method=session/prompt error=` line.
+# Devin has written that turn end in two shapes:
+#   - older: the error response line itself carries the message, reset
+#     included;
+#   - current (devin 2026-12): the error response carries no message
+#     (`error=Error { code: -32010, reason: "Protocol or application error" }`),
+#     and the message, with "reset in <N> <unit> (at HH:MM UTC)", is on the
+#     turn's preceding `attempts=<N> ... Exhausted inference retries` line and
+#     `ACP: agent error (...)` lines.
+# Either shape is a turn-ending rate limit. The earlier `attempt=<n> ...
+# Transient inference error; retrying` lines of the same turn are not: Devin
+# retries those itself.
 #
 #   arm (UserPromptSubmit)
 #       Opens a new turn: records a fresh turn token under
@@ -41,8 +51,9 @@
 #   watch (internal; started by arm)
 #       Follows the session log until this turn's token is replaced (a new
 #       prompt, a Stop, a SessionEnd, or a retire) or a turn-ending rate-limit
-#       error appears. On that error it parses the stated reset (60 seconds
-#       when none is stated) and schedules one retry at
+#       error appears. On that error it parses the stated reset - the later
+#       of "reset in <N> <unit>" and "(at HH:MM UTC)", 60 seconds when
+#       neither is stated - and schedules one retry at
 #         reset + BACKOFF * 2^count + random(0..JITTER)
 #       where count is the number of automatic retries already sent since the
 #       task's last normal Stop. When that time comes, it also waits until
@@ -57,6 +68,20 @@
 #       reaches MAX it sends nothing and appends one
 #       `blocked [key=devin-rate-limit]` status line instead; a send that fails
 #       is not counted and appends the same keyed line.
+#   pane (not a hook; the stale-worker backstop)
+#       For a turn the sentinel could not watch (unarmed) or missed: reads the
+#       current turn, then captures the worker's pane through bin/fm-peek.sh.
+#       When the pane shows Devin's "Reached free model rate limit ... (at
+#       HH:MM UTC)" message for that turn - the turn did not end normally, the
+#       message follows the latest firstmate doorbell line on the pane, the
+#       reset is not earlier than the turn's start, and the turn is still the
+#       same one after the capture - it schedules the same single retry, with
+#       the same count, cap, spacing, and supersession, from a detached
+#       `retry` process. The wait runs to the message's absolute reset time,
+#       since its relative figure counts from when it was rendered. Each turn
+#       gets at most one scheduled retry, from the sentinel or this backstop,
+#       whichever comes first. Prints the outcome; exits 1 when nothing was or
+#       is scheduled. bin/fm-rate-limit-retry.sh routes a Devin worker here.
 #
 # Every arm, detection, retry, cap, and failure is one JSON line in the
 # home-wide <state-dir>/devin-rate-limit-log.jsonl, the evidence for how often
@@ -66,7 +91,8 @@
 # Every hook invocation exits 0 so a failure here never breaks Devin's
 # lifecycle; `retire`, which is not a hook, exits 1 when it left the task's
 # retry state in place, so a relaunch does not proceed past a sentinel it
-# could not retire or a blocker it could not resolve.
+# could not retire or a blocker it could not resolve, and `pane` exits 1 when
+# no retry was or is scheduled.
 #
 # Tuning (environment, read by the sentinel; seconds unless noted):
 #   FM_DEVIN_RETRY_MAX      consecutive automatic retries before the cap (4)
@@ -97,7 +123,7 @@ case "${1-}" in
 esac
 
 [ "$#" -ge 4 ] || {
-  echo "usage: fm-devin-rate-limit-retry.sh <arm|stop|end|retire> <state-dir> <task-id> <fm-home>" >&2
+  echo "usage: fm-devin-rate-limit-retry.sh <arm|stop|end|retire|pane> <state-dir> <task-id> <fm-home>" >&2
   exit 0
 }
 
@@ -187,18 +213,76 @@ line_count() {  # <file>
   printf '%s' "${n:-0}"
 }
 
-# Seconds named by "reset in <N> <second|minute|hour>[s]"; 60 when absent.
-reset_seconds() {  # <error-line>
-  local parsed n unit
+# The epoch named by the last "(at HH:MM UTC)", taken as the occurrence
+# nearest now (within 12 hours either way, across midnight); fails when absent.
+reset_at_epoch() {  # <text>
+  local parsed h m now day d
+  parsed=$(printf '%s' "$1" | sed -nE 's/.*\([Aa]t ([0-9]{1,2}):([0-9]{2}) UTC\).*/\1 \2/p' | tail -1)
+  h=${parsed%% *}
+  m=${parsed#* }
+  case "$h:$m" in *[!0-9:]* | :* | *:) return 1 ;; esac
+  h=$((10#$h)) m=$((10#$m))
+  [ "$h" -lt 24 ] && [ "$m" -lt 60 ] || return 1
+  now=$(date +%s)
+  day=$((now - now % 86400))
+  d=$((day + h * 3600 + m * 60 - now))
+  if [ "$d" -gt 43200 ]; then
+    d=$((d - 86400))
+  elif [ "$d" -le -43200 ]; then
+    d=$((d + 86400))
+  fi
+  printf '%s' $((now + d))
+}
+
+# Seconds until the stated reset: the later of "reset in <N>
+# <second|minute|hour>[s]" and "(at HH:MM UTC)", because the relative figure
+# has been seen to understate it; 60 when neither is stated.
+reset_seconds() {  # <text>
+  local parsed n unit secs='' at
   parsed=$(printf '%s' "$1" | sed -nE 's/.*[Rr]eset in ([0-9]+) (second|minute|hour)s?.*/\1 \2/p' | head -1)
   n=${parsed%% *}
   unit=${parsed#* }
-  case "$n" in '' | *[!0-9]*) printf '60' && return 0 ;; esac
-  case "$unit" in
-  minute) printf '%s' $((n * 60)) ;;
-  hour) printf '%s' $((n * 3600)) ;;
-  *) printf '%s' "$n" ;;
+  case "$n" in
+  '' | *[!0-9]*) ;;
+  *)
+    case "$unit" in
+    minute) secs=$((n * 60)) ;;
+    hour) secs=$((n * 3600)) ;;
+    *) secs=$n ;;
+    esac
+    ;;
   esac
+  if at=$(reset_at_epoch "$1"); then
+    at=$((at - $(date +%s)))
+    [ "$at" -gt 0 ] || at=0
+    [ -n "$secs" ] && [ "$secs" -ge "$at" ] || secs=$at
+  fi
+  printf '%s' "${secs:-60}"
+}
+
+# Scans new session-log lines for this turn's rate-limited end. <pending> is
+# the turn's latest terminal error line carried over from earlier lines.
+# Prints `hit <line>` with the line carrying the message when a session/prompt
+# error response ends the turn on the rate limit - in the older shape the
+# response itself carries it, in the current one the turn's last
+# exhausted-retries or ACP agent error line before it does - or else
+# `pending <line>` when such a rate-limit line awaits its error response, or
+# nothing. Transient per-attempt lines never count.
+turn_end_scan() {  # <pending>  (log lines on stdin)
+  FM_DEVIN_RETRY_PENDING=$1 LC_ALL=C awk '
+    BEGIN { pending = ENVIRON["FM_DEVIN_RETRY_PENDING"] }
+    index($0, "method=session/prompt error=") {
+      if (tolower($0) ~ /rate limit/) { hit = $0; exit }
+      if (pending != "") { hit = pending; exit }
+      next
+    }
+    index($0, "Exhausted inference retries") || index($0, "ACP: agent error") {
+      pending = (tolower($0) ~ /rate limit/) ? $0 : ""
+    }
+    END {
+      if (hit != "") print "hit " hit
+      else if (pending != "") print "pending " pending
+    }'
 }
 
 # Loads bin/fm-wake-lib.sh for its owner-checked locks on first use only,
@@ -452,10 +536,8 @@ publish_blocked() {  # <token> <reason>
 }
 
 cmd_watch() {
-  local token=$1 log=$2 seen=$3 started now total segment line reset count \
-    delay due
+  local token=$1 log=$2 seen=$3 started now total scan pending='' line=''
   started=$(date +%s)
-  line=
   while :; do
     sleep "$POLL"
     turn_is "$token" || return 0
@@ -463,13 +545,111 @@ cmd_watch() {
     [ $((now - started)) -lt "$LIFETIME" ] || return 0
     total=$(line_count "$log")
     [ "$total" -gt "$seen" ] || continue
-    segment=$(sed -n "$((seen + 1)),${total}p" "$log" 2>/dev/null)
+    scan=$(sed -n "$((seen + 1)),${total}p" "$log" 2>/dev/null | turn_end_scan "$pending")
     seen=$total
-    line=$(printf '%s\n' "$segment" | grep -F 'method=session/prompt error=' | grep -i 'rate limit' | tail -1)
-    [ -z "$line" ] || break
+    case "$scan" in
+    'hit '*)
+      line=${scan#hit }
+      break
+      ;;
+    'pending '*) pending=${scan#pending } ;;
+    *) pending= ;;
+    esac
   done
+  if ! claim_turn "$token"; then
+    if ! turn_is "$token" || [ -e "$DIR/claimed.$token" ]; then
+      log_event skipped "rate limit in the session log; this turn's retry was already scheduled or the turn ended"
+    else
+      log_event failed "rate limit in the session log, but this turn's retry claim could not be recorded in $DIR; no retry sent"
+      publish_blocked "$token" "Devin stopped on its model rate limit and its automatic retry could not be recorded; send it a message to retry" || true
+    fi
+    return 0
+  fi
+  cmd_retry "$token" "$(reset_seconds "$line")" ""
+}
 
-  reset=$(reset_seconds "$line")
+# Claims <token>'s turn for its one scheduled retry: creates its claimed.<token>
+# marker exclusively, so only one caller - the sentinel or the pane backstop -
+# ever takes a turn, even when the task lock could not be taken, and removes
+# earlier turns' markers. Fails when the turn is no longer current, it was
+# already claimed, or the marker could not be created.
+claim_turn() {  # <token>
+  local locked='' ok='' f
+  ! task_lock || locked=1
+  if turn_is "$1" && (set -C && : >"$DIR/claimed.$1") 2>/dev/null; then
+    ok=1
+    for f in "$DIR"/claimed.*; do
+      [ "$f" = "$DIR/claimed.$1" ] || rm -f -- "$f"
+    done
+  fi
+  [ -z "$locked" ] || task_unlock
+  [ -n "$ok" ]
+}
+
+# The pane backstop; see the header. The turn is read before the pane is
+# captured, and claim_turn takes it only while it is still current, so a
+# prompt that arrives after the capture can never inherit its message.
+cmd_pane() {
+  local token start pane text msg at reset
+  token=$(cat "$DIR/turn" 2>/dev/null) || token=''
+  case "$token" in
+  '')
+    echo "none: $TASK has no armed Devin turn; its rate-limit retry hooks never ran" >&2
+    return 1
+    ;;
+  ended.*)
+    echo "none: $TASK's last Devin turn ended normally; any rate-limit message on its pane is older" >&2
+    return 1
+    ;;
+  esac
+  if ! pane=$(FM_HOME=$HOME_DIR FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-peek.sh" "$TASK" 60 </dev/null); then
+    echo "none: could not read $TASK's pane" >&2
+    return 1
+  fi
+  # Wrapped lines and box borders are joined back into one line of text.
+  text=$(printf '%s\n' "$pane" | LC_ALL=C tr '\n' ' ' | LC_ALL=C sed -e 's/│/ /g' -e 's/┃/ /g' | LC_ALL=C tr -s ' ')
+  # The pane has no structural turn boundary, but every turn firstmate starts
+  # begins with its own doorbell line (bin/fm-task-inbox-lib.sh,
+  # bin/fm-operational-input.sh), so only text after the latest one shown can
+  # belong to the current turn. The turn-start and turn-binding checks below
+  # cover a turn started any other way.
+  text=${text##*Firstmate instruction waiting}
+  text=${text##*Firstmate operational input waiting}
+  msg=$(printf '%s\n' "$text" | LC_ALL=C grep -oE 'Reached free model rate limit[^(]*\([Aa]t [0-9]{1,2}:[0-9]{2} UTC\)' | tail -1)
+  if [ -z "$msg" ] || ! at=$(reset_at_epoch "$msg"); then
+    echo "none: $TASK's pane shows no Devin rate-limit message with its reset time" >&2
+    return 1
+  fi
+  start=${token%%.*}
+  case "$start" in '' | *[!0-9]*) start=0 ;; esac
+  if [ "$at" -lt "$start" ]; then
+    echo "none: the rate-limit message on $TASK's pane reset before its current turn started" >&2
+    return 1
+  fi
+  if ! claim_turn "$token"; then
+    if ! turn_is "$token"; then
+      echo "none: $TASK's Devin turn changed while its pane was read" >&2
+      return 1
+    fi
+    if [ -e "$DIR/claimed.$token" ]; then
+      echo "waiting: $TASK's retry for this rate-limited turn is already scheduled"
+      return 0
+    fi
+    echo "failed: $TASK's retry claim could not be recorded in $DIR; no retry was scheduled" >&2
+    return 1
+  fi
+  reset=$((at - $(date +%s)))
+  [ "$reset" -gt 0 ] || reset=0
+  nohup "$SELF" retry "$STATE" "$TASK" "$HOME_DIR" "$token" "$reset" pane \
+    </dev/null >/dev/null 2>&1 &
+  echo "scheduled: $TASK's pane shows Devin's rate limit; one automatic retry after the reset in ${reset}s (see $EVENT_LOG)"
+}
+
+# Schedules and sends the one retry for <token>'s rate-limited turn, or
+# publishes the cap; see the header's watch event.
+cmd_retry() {  # <token> <reset-seconds> [source]
+  local token=$1 reset=$2 source=${3:+ (from the $3)} count delay due
+  case "$reset" in '' | *[!0-9]*) reset=60 ;; esac
   count=$(retry_count)
   if [ "$count" -ge "$MAX" ]; then
     publish_blocked "$token" "Devin stopped on its model rate limit again after $count automatic retries; send it a message to retry, or move the work to another harness" &&
@@ -478,7 +658,7 @@ cmd_watch() {
   fi
   delay=$((reset + BACKOFF * (1 << count) + RANDOM % (JITTER + 1)))
   due=$(($(date +%s) + delay))
-  log_event detected "reset ${reset}s; retry $((count + 1)) of $MAX due at $due"
+  log_event detected "reset ${reset}s; retry $((count + 1)) of $MAX due at $due$source"
   # Spacing is taken only once this retry is due and measured from real
   # sends, so a longer reset detected first, or a retry later superseded,
   # never delays another worker's.
@@ -524,6 +704,8 @@ stop) cmd_stop ;;
 end) cmd_end ;;
 retire) cmd_retire || exit 1 ;;
 watch) cmd_watch "$@" ;;
+retry) cmd_retry "$@" ;;
+pane) cmd_pane || exit 1 ;;
 *) echo "fm-devin-rate-limit-retry.sh: unknown event '$EVENT'" >&2 ;;
 esac
 exit 0
