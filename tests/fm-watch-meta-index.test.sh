@@ -97,6 +97,13 @@ test_index_falls_back_when_home_changes() {
   [ "$(fm_backend_meta_for_window sess:moved:p7 "$state")" = "$state/alpha.meta" ] \
     || fail "a rewritten meta's new target did not resolve through the scan"
 
+  # Losing an earlier path invalidates the prefix but leaves the later match.
+  rm -f "$state/alpha.meta"
+  fm_backend_meta_index_lookup sess:w1:p2 "$state" \
+    && fail "a changed earlier path prefix still reported an indexed hit"
+  [ "$(fm_backend_meta_for_window sess:w1:p2 "$state")" = "$state/bravo.meta" ] \
+    || fail "a removed earlier path hid the later match"
+
   # Removed after the build.
   rm -f "$state/bravo.meta"
   fm_backend_meta_for_window sess:w1:p2 "$state" >/dev/null \

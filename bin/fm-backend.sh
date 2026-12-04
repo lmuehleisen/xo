@@ -1115,8 +1115,8 @@ FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
 FM_BACKEND_META_INDEX_STAMP=''
-# Paths the last build globbed, in glob order. Lookup treats any earlier path
-# not in this list as a post-build create, independent of mtime precision.
+# Paths the last build globbed, in glob order. An earlier path prefix that
+# changed invalidates a hit independently of mtime precision.
 FM_BACKEND_META_INDEX_SCANNED=()
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
@@ -1177,16 +1177,6 @@ fm_backend_meta_index_clear() {
   FM_BACKEND_META_INDEX_STATE=''
 }
 
-# True when the last build globbed <meta>. Empty-array safe under bash 3.2 set -u.
-_fm_backend_meta_index_scanned() {  # <meta>
-  local scanned
-  [ "${#FM_BACKEND_META_INDEX_SCANNED[@]}" -gt 0 ] || return 1
-  for scanned in "${FM_BACKEND_META_INDEX_SCANNED[@]}"; do
-    [ "$scanned" = "$1" ] && return 0
-  done
-  return 1
-}
-
 # fm_backend_meta_index_lookup: sets FM_BACKEND_META_INDEX_HIT to the indexed,
 # still-valid meta for <target> and returns 0, or returns 1 when the caller must
 # scan. Sets a variable rather than printing so a caller pays no subshell.
@@ -1195,7 +1185,7 @@ _fm_backend_meta_index_scanned() {  # <meta>
 # for a thread id that terminal= shadows answers too and the hit is re-read
 # against window, terminal-or-thread, or thread, the rule window_to_task scans by.
 fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
-  local target=$1 state=$2 mode=${3:-} tab=$'\t' entry rest meta='' kind
+  local target=$1 state=$2 mode=${3:-} tab=$'\t' entry rest meta='' kind path_index=0
   FM_BACKEND_META_INDEX_HIT=''
   [ -n "$target" ] && [ -n "$FM_BACKEND_META_INDEX_STATE" ] || return 1
   [ "$FM_BACKEND_META_INDEX_STATE" = "$state" ] || return 1
@@ -1215,14 +1205,16 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   [ -n "$meta" ] || return 1
   # A scan returns the first matching meta, so an earlier meta created or
   # rewritten since the build could beat the cached one: scan instead.
-  # A path this build never globbed is a create, even when a coarser mtime
-  # makes it look older than the stamp. A globbed path is trusted unless it
-  # is strictly newer (a rewrite). An in-glob FIFO is not opened.
+  # Compare both globs in order. A changed prefix catches creates even when
+  # their mtime looks older than the stamp, and also falls back after deletions.
+  # An unchanged path is trusted unless it is strictly newer (a rewrite).
+  # These checks never open an earlier path.
   [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
   for entry in "$state"/*.meta; do
+    [ "$entry" = "${FM_BACKEND_META_INDEX_SCANNED[path_index]-}" ] || return 1
     [ "$entry" != "$meta" ] || break
-    _fm_backend_meta_index_scanned "$entry" || return 1
     [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+    path_index=$((path_index + 1))
   done
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \

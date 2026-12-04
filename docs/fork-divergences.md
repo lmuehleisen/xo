@@ -598,6 +598,14 @@ Each entry has these one-line fields: `Intent:` with its source, `Class:`, `Seam
 - Guard: `tests/fm-supervision-host-fork.test.sh` `test_host_takeover_waits_full_stop_bound` and its decimal and prefixed-receipt variants.
 - Upstream: waits five seconds after TERM before a plain attach, losing the handover snapshot on a slow exit; drop once its takeover honors the full stop allowance.
 
+### watcher-meta-index-cost
+
+- Intent: validate indexed watcher lookups with one ordered pass over the earlier metadata paths while retaining freshness checks.
+- Class: carried.
+- Seam: the ordered path comparison in `fm_backend_meta_index_lookup` in `bin/fm-backend.sh` (shared).
+- Guard: `tests/fm-watch-meta-index.test.sh` covers first-match ordering, changed prefixes, and same-tick creates.
+- Upstream: searches the full captured path list for each earlier file. Drop the fork fix once upstream bounds each validation to a single pass.
+
 ### scout-readonly-cleanup
 
 - Intent: a scratch scout copy whose work made directories read-only is restored to owner write before return, never across another device, so it can be cleaned; a ship with unlanded read-only content is refused.
