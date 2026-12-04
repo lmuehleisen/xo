@@ -126,6 +126,21 @@ EOF
   out=$(grok_pretool "$hook" "$wt" 'ls -la')
   expect_code 0 $? "an ordinary command must pass: $out"
 
+  # A check that outlives the hook's own deadline, or that cannot run,
+  # refuses instead of reaching grok's fail-open hook timeout.
+  local slow="$case_dir/slow-check.sh" broken="$case_dir/broken-check.sh" variant="$case_dir/variant-hook.sh"
+  printf '#!/usr/bin/env bash\nsleep 5\nexit 0\n' >"$slow"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$broken"
+  chmod +x "$slow" "$broken"
+  sed "s#$ROOT/bin/fm-arm-pretool-check.sh#$slow#" "$hook" >"$variant"
+  out=$(FM_GROK_PUBLISH_CHECK_SECS=1 grok_pretool "$variant" "$wt" 'gh pr comment 3 --repo acme/widgets --body x')
+  expect_code 2 $? "a check past the deadline must deny: $out"
+  assert_contains "$out" "publish-check-timeout" "the timeout deny names its cause"
+  sed "s#$ROOT/bin/fm-arm-pretool-check.sh#$broken#" "$hook" >"$variant"
+  out=$(grok_pretool "$variant" "$wt" 'ls -la')
+  expect_code 2 $? "a check that fails must deny: $out"
+  assert_contains "$out" "publish-engine-unavailable" "the failure deny names its cause"
+
   other="$case_dir/other-workspace"
   mkdir -p "$other"
   out=$(grok_pretool "$hook" "$other" 'gh pr create --title t --body x')
@@ -137,7 +152,7 @@ EOF
   mkdir -p "$wt"
   out=$(grok_pretool "$hook" "$wt" 'gh pr create --title t --body x')
   expect_code 0 $? "a retired task's workspace must no longer be checked: $out"
-  pass "grok global publish hook denies a worker's unchecked gh write and leaves reads, other sessions and retired tasks alone"
+  pass "grok global publish hook denies a worker's unchecked gh write, a timed-out or failed check, and leaves reads, other sessions and retired tasks alone"
 }
 
 test_fm_lock_recognizes_grok_holder() {

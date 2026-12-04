@@ -8148,17 +8148,22 @@ EOF
     # --publish-only, which renders grok's deny object and exits 2. The 130s
     # timeout sits above the publish judge's 100s text budget; grok's default
     # 5s would fail open mid-judge (deny and the long timeout verified live,
-    # grok 1.0.100). The script names this spawn's code root, so the last home
-    # to spawn a grok worker supplies the checker for every live grok task.
+    # grok 1.0.100). One shell call can hold several gh writes, each judged in
+    # turn, so the whole check runs under one 115s deadline and a call that
+    # exceeds it is refused rather than left to grok's fail-open timeout.
+    # The script names this spawn's code root, so the last home to spawn a
+    # grok worker supplies the checker for every live grok task.
     # Written beside the hook and renamed over it, so a live grok worker's
     # concurrent tool call never runs a truncated, empty check.
     sq_grok_checker=$(shell_quote "$FM_ROOT/bin/fm-arm-pretool-check.sh")
+    sq_grok_timeout_lib=$(shell_quote "$FM_ROOT/bin/fm-timeout-lib.sh")
     publish_hook_tmp=$(mktemp "$GROK_HOOKS_DIR/.fm-publish-check.sh.XXXXXX")
     cat >"$publish_hook_tmp" <<EOF
 #!/usr/bin/env bash
 set -u
 auth_dir=$sq_grok_auth_dir
 checker=$sq_grok_checker
+timeout_lib=$sq_grok_timeout_lib
 workspace=\${GROK_WORKSPACE_ROOT:-}
 [ -n "\$workspace" ] || exit 0
 p="\$workspace/.fm-grok-turnend"
@@ -8169,11 +8174,22 @@ case "\$first" in token=*) token=\${first#token=} ;; *) exit 0 ;; esac
 case "\$token" in fm.????????????) : ;; *) exit 0 ;; esac
 case "\$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
 [ -f "\$auth_dir/\$token" ] || exit 0
-if [ ! -x "\$checker" ]; then
-  printf '%s\\n' '{"decision":"deny","reason":"[publish-engine-unavailable] the firstmate publish check is missing, so this command is refused until it is restored"}'
-  exit 2
-fi
-exec "\$checker" --publish-only
+deny() { printf '{"decision":"deny","reason":"%s"}\\n' "\$1"; exit 2; }
+[ -x "\$checker" ] && . "\$timeout_lib" 2>/dev/null ||
+  deny '[publish-engine-unavailable] the firstmate publish check is missing, so this command is refused until it is restored'
+deadline=115
+case "\${FM_GROK_PUBLISH_CHECK_SECS:-}" in
+  [1-9] | [1-9][0-9] | 10[0-9] | 11[0-5]) deadline=\$FM_GROK_PUBLISH_CHECK_SECS ;;
+esac
+payload=\$(cat)
+out=\$(printf '%s' "\$payload" | fm_run_timed "\$deadline" "\$checker" --publish-only 2>/dev/null)
+rc=\$?
+case "\$rc" in
+  0) exit 0 ;;
+  2) printf '%s\\n' "\$out"; exit 2 ;;
+  124) deny "[publish-check-timeout] the publish check did not finish within \${deadline}s, so this command is refused. Fix: run each gh write in its own shell call." ;;
+  *) deny "[publish-engine-unavailable] the publish check could not run (exit \$rc), so this command is refused." ;;
+esac
 EOF
     chmod +x "$publish_hook_tmp"
     mv -f "$publish_hook_tmp" "$GROK_HOOKS_DIR/fm-publish-check.sh"
