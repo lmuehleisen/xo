@@ -84,10 +84,11 @@ test_supervision_host_protocol_on_every_arm_owner() {
     [ "$(printf '%s\n' "$body" | grep -c '^6\. ./afk. writes only the record here')" -eq 1 ] \
       || fail "$harness: the protocol must say once what /afk does here: $body"
     if [ "$harness" = agy ]; then
-      assert_contains "$body" 'The Stop-hook park runs the supervision host' 'agy host startup owner is missing'
+      assert_contains "$body" 'The Stop hook runs the supervision host' 'agy host startup owner is missing'
       assert_contains "$body" 'no verified dialog mirror feeds a supervision session' 'agy attended pass-through is missing'
-      assert_contains "$body" "as a \`watcher\` follow-up" 'agy host hand-back path is missing'
-      assert_contains "$body" 'the next park starts at that turn end' 'agy host boundary must leave re-arm to Stop'
+      assert_contains "$body" 'through the Antigravity wake path above' 'agy host hand-back path is missing'
+      assert_contains "$hosted" 'firstmate watcher wake' 'agy host hand-back must include the opt-in rewaker path'
+      assert_contains "$body" 'end the turn to start the next cycle' 'agy host boundary must leave re-arm to Stop'
       assert_contains "$body" "\`bin/fm-afk-launch.sh start\` refuses the away daemon" 'agy away-host guidance is missing'
     fi
   done

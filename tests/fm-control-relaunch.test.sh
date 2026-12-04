@@ -3417,9 +3417,6 @@ case "${1:-} ${2:-}" in
     printf '{"sessions":[{"name":"%s","running":true,"socket_path":"%s/herdr.sock"}]}\n' \
       "${HERDR_SESSION:-fmlab}" "$D"
     exit 0 ;;
-  'pane read')
-    [ ! -f "$D/opencode-screen" ] || cat "$D/opencode-screen"
-    exit 0 ;;
   'pane get')
     if [ "${3:-}" = "$(cat "$D/herdr-pane")" ]; then
       printf '{"result":{"pane":{"pane_id":"%s","foreground_cwd":"%s"}}}\n' \
@@ -3431,8 +3428,11 @@ case "${1:-} ${2:-}" in
     fi
     exit 0 ;;
   'pane read')
-    [ -f "$D/herdr-screen" ] || exit 0
-    cat "$D/herdr-screen"
+    if [ -f "$D/herdr-screen" ]; then
+      cat "$D/herdr-screen"
+    elif [ -f "$D/opencode-screen" ]; then
+      cat "$D/opencode-screen"
+    fi
     exit 0 ;;
   'agent get')
     if [ -f "$D/herdr-agent-registration" ]; then
