@@ -32,6 +32,11 @@ unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT \
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-control-lib.sh"
 
+# shellcheck source=bin/fm-busy-lib.sh
+. "$ROOT/bin/fm-busy-lib.sh"
+# shellcheck source=bin/fm-composer-lib.sh
+. "$ROOT/bin/fm-composer-lib.sh"
+
 SPAWN="$ROOT/bin/fm-spawn.sh"
 HARNESS="$ROOT/bin/fm-harness.sh"
 TMP_ROOT=$(fm_test_tmproot fm-agy-harness)
@@ -1586,8 +1591,6 @@ test_agy_busy_signatures_are_harness_scoped() {
 
 test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
   local statedir busy idle
-  # shellcheck source=bin/fm-busy-lib.sh
-  . "$ROOT/bin/fm-busy-lib.sh"
   statedir="$TMP_ROOT/classify"; mkdir -p "$statedir"
   busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
 esc to cancel                                                           Gemini 3.8 Flash · low')

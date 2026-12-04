@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Behavior regression for the task-worker boundary shared by every tracked
 # primary hook family. A firstmate-repo task worktree inherits these tracked
-# registrations, so FM_TASK_ID must make each one inert while an unmarked
-# primary session keeps the same registration active.
+# registrations. In a marked worker, supervision stands down while the
+# independent publication seatbelt remains active.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -286,8 +286,9 @@ const pi = {
 };
 
 await mod.default(pi);
-if (process.env.MODE === "worker" && calls.length !== 0) {
-  throw new Error(`task worker extension registered: ${calls.join(",")}`);
+const expected = process.env.EXT.endsWith("/fm-primary-turnend-guard.ts") ? "on:tool_call" : "";
+if (calls.join(",") !== expected) {
+  throw new Error(`task worker extension registered: ${calls.join(",")}; expected ${expected}`);
 }
 JS
       )

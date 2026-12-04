@@ -511,7 +511,7 @@ function runGuard(): Promise<{ code: number; stderr: string }> {
 // launch - the primary already loads this file for the turn-end guard, and
 // pi.on("tool_call", ...) can block (verified 2026-07-09 against pi 0.80.5:
 // returning {block: true} prevents the bash command from running). Each owner
-// script owns its own decision and is inert outside the real primary checkout.
+// script owns its own decision. Marked workers retain only the independent publication check.
 function runChecker(script: string, command: string): Promise<{ code: number; stderr: string }> {
   return new Promise((resolveResult) => {
     const invocation = firstmateShellInvocation(
@@ -545,7 +545,32 @@ function runCdCheck(command: string): Promise<{ code: number; stderr: string }> 
 }
 
 export default function (pi: ExtensionAPI) {
-  if (process.env.FM_TASK_ID) return;
+  const worker = Boolean(process.env.FM_TASK_ID);
+  pi.on("tool_call", async (event) => {
+    if (event.type !== "tool_call" || event.toolName !== "bash") return {};
+    const timeoutSetting = process.env.FM_PI_BASH_TIMEOUT_MAX_MS;
+    if (!worker && timeoutSetting !== undefined && /^[1-9][0-9]*$/.test(timeoutSetting)) {
+      const maximumMs = Number(timeoutSetting);
+      if (maximumMs <= 2_147_483_647) {
+        const maximumSeconds = maximumMs / 1000;
+        const input = event.input as { command?: unknown; timeout?: unknown };
+        if (input.timeout === undefined) input.timeout = maximumSeconds;
+        else if (typeof input.timeout === "number" && input.timeout > maximumSeconds) input.timeout = maximumSeconds;
+      }
+    }
+    const command = String((event.input as { command?: unknown })?.command ?? "");
+    if (!command) return {};
+    if (!worker) {
+      const cdResult = await runCdCheck(command);
+      if (cdResult.code === 2) {
+        return { block: true, reason: cdResult.stderr.trim() || "denied by the cd-guard PreToolUse seatbelt" };
+      }
+    }
+    const result = await runPretoolCheck(command);
+    if (result.code !== 2) return {};
+    return { block: true, reason: result.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
+  });
+  if (worker) return;
   let sessionstartGeneration: SessionstartGeneration | null = null;
   let sessionstartExitListenerRegistered = false;
   const cleanupSessionstartOnProcessExit = (): void => {
@@ -622,29 +647,6 @@ export default function (pi: ExtensionAPI) {
       if (sessionstartGeneration === generation) sessionstartGeneration = null;
       removeSessionstartExitListener();
     }
-  });
-
-  pi.on("tool_call", async (event) => {
-    if (event.type !== "tool_call" || event.toolName !== "bash") return {};
-    const timeoutSetting = process.env.FM_PI_BASH_TIMEOUT_MAX_MS;
-    if (timeoutSetting !== undefined && /^[1-9][0-9]*$/.test(timeoutSetting)) {
-      const maximumMs = Number(timeoutSetting);
-      if (maximumMs <= 2_147_483_647) {
-        const maximumSeconds = maximumMs / 1000;
-        const input = event.input as { command?: unknown; timeout?: unknown };
-        if (input.timeout === undefined) input.timeout = maximumSeconds;
-        else if (typeof input.timeout === "number" && input.timeout > maximumSeconds) input.timeout = maximumSeconds;
-      }
-    }
-    const command = String((event.input as { command?: unknown })?.command ?? "");
-    if (!command) return {};
-    const cdResult = await runCdCheck(command);
-    if (cdResult.code === 2) {
-      return { block: true, reason: cdResult.stderr.trim() || "denied by the cd-guard PreToolUse seatbelt" };
-    }
-    const result = await runPretoolCheck(command);
-    if (result.code !== 2) return {};
-    return { block: true, reason: result.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
   });
 
   pi.on("agent_settled", async () => {

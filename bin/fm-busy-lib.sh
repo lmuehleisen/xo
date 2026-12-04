@@ -1011,6 +1011,13 @@ fm_busy_rovo_tail_busy() {
     | grep -qiE "${FM_BUSY_ROVO_REGEX:-Rovo is thinking}"
 }
 
+# Read the pinned agy footer when no valid worker hook record is available.
+# Free-floating spinner text does not establish a busy turn.
+fm_busy_agy_tail_busy() {
+  grep -v '^[[:space:]]*$' | tail -12 \
+    | grep -qiE 'esc[[:space:]]+to[[:space:]]+cancel'
+}
+
 # --- launch-prompt signatures (fm_busy_launch_prompt_parked) ----------------
 #
 # Each function consumes a captured pane tail on stdin (the caller's whole

@@ -481,7 +481,7 @@ function runGuard(stopHookActive: boolean): Promise<{ code: number; stderr: stri
 // for the turn-end guard, and pi.on("tool_call", ...) can block (verified on
 // omp 18.1.2: returning {block: true, reason} refused the bash command and
 // surfaced the reason verbatim to the model). Each owner script owns its own
-// decision and is inert outside the real primary checkout.
+// decision. Marked workers retain only the independent publication check.
 function runChecker(script: string, command: string): Promise<{ code: number; stderr: string }> {
   return new Promise((resolveResult) => {
     const child = spawn(`${root}/bin/${script}`, ["--command", command], {
@@ -505,7 +505,22 @@ function runCdCheck(command: string): Promise<{ code: number; stderr: string }> 
 }
 
 export default function (pi: ExtensionAPI) {
-  if (process.env.FM_TASK_ID) return;
+  const worker = Boolean(process.env.FM_TASK_ID);
+  pi.on?.("tool_call", async (event) => {
+    if (!event || event.type !== "tool_call" || event.toolName !== "bash") return {};
+    const command = String((event.input as { command?: unknown })?.command ?? "");
+    if (!command) return {};
+    if (!worker) {
+      const cdResult = await runCdCheck(command);
+      if (cdResult.code === 2) {
+        return { block: true, reason: cdResult.stderr.trim() || "denied by the cd-guard PreToolUse seatbelt" };
+      }
+    }
+    const result = await runPretoolCheck(command);
+    if (result.code !== 2) return {};
+    return { block: true, reason: result.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
+  });
+  if (worker) return;
   let sessionstartGeneration: SessionstartGeneration | null = null;
   let sessionstartExitListenerRegistered = false;
   let sessionStarts = 0;
@@ -579,19 +594,6 @@ export default function (pi: ExtensionAPI) {
       if (sessionstartGeneration === generation) sessionstartGeneration = null;
       removeSessionstartExitListener();
     }
-  });
-
-  pi.on?.("tool_call", async (event) => {
-    if (!event || event.type !== "tool_call" || event.toolName !== "bash") return {};
-    const command = String((event.input as { command?: unknown })?.command ?? "");
-    if (!command) return {};
-    const cdResult = await runCdCheck(command);
-    if (cdResult.code === 2) {
-      return { block: true, reason: cdResult.stderr.trim() || "denied by the cd-guard PreToolUse seatbelt" };
-    }
-    const result = await runPretoolCheck(command);
-    if (result.code !== 2) return {};
-    return { block: true, reason: result.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
   });
 
   // The blocking turn boundary. Returning undefined lets the session settle;
