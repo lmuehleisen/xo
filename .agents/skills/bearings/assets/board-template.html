@@ -723,7 +723,7 @@ __FM_BEARINGS_BOARD_DATA__
     ch.appendChild(el("div", "bb-empty", "Nothing is queued."));
   }
   chartedOrder(data.charted).forEach(function (t) {
-    var row = el("div", "bb-row");
+    var row = el("div", "bb-row bb-row--full");
     row.appendChild(el("span", "bb-pick-spacer"));
     var main = el("div", "bb-row__main");
     main.appendChild(el("div", "bb-row__title", t.title));
