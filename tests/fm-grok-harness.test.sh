@@ -92,6 +92,69 @@ EOF
   pass "grok teardown removes pointer and token state"
 }
 
+# Grok loads project hooks only after a trust grant firstmate never makes, so a
+# worker's gh writes are checked by a second guarded global hook. It runs the
+# publish policy only for a workspace holding a live registry token.
+grok_pretool() {  # <hook> <workspace> <command>
+  jq -cn --arg c "$3" --arg cwd "$2" '{hookEventName:"pre_tool_use",cwd:$cwd,toolName:"run_terminal_command",toolInput:{command:$c}}' |
+    GROK_WORKSPACE_ROOT="$2" bash "$1" 2>/dev/null
+}
+
+test_grok_publish_hook_checks_worker_gh_writes() {
+  local rec case_dir home proj wt fakebin grok_home id out status hook other
+  rec=$(make_spawn_case publish-hook)
+  IFS='|' read -r case_dir home proj wt fakebin grok_home id <<EOF
+$rec
+EOF
+  out=$(run_grok_spawn "$home" "$proj" "$wt" "$fakebin" "$grok_home" "$id")
+  status=$?
+  expect_code 0 "$status" "grok spawn should succeed"
+  hook="$grok_home/hooks/fm-publish-check.sh"
+  assert_present "$hook" "grok publish hook script was not installed"
+  jq -e '.hooks.PreToolUse | length == 1 and .[0].matcher == "Bash" and .[0].hooks[0].timeout == 130' \
+    "$grok_home/hooks/fm-publish-check.json" >/dev/null \
+    || fail "grok publish hook must be a Bash PreToolUse hook with a 130s timeout: $(cat "$grok_home/hooks/fm-publish-check.json")"
+
+  out=$(grok_pretool "$hook" "$wt" 'gh pr create --title t --body x')
+  status=$?
+  expect_code 2 "$status" "an unchecked gh publish in a worker must be denied: $out"
+  [ "$(printf '%s' "$out" | jq -r .decision)" = deny ] || fail "grok must receive its deny object, got $out"
+  assert_contains "$out" "gh-no-repo" "the deny carries the publish policy's reason"
+
+  out=$(grok_pretool "$hook" "$wt" 'gh pr view 3')
+  expect_code 0 $? "a gh read must pass: $out"
+  out=$(grok_pretool "$hook" "$wt" 'ls -la')
+  expect_code 0 $? "an ordinary command must pass: $out"
+
+  # A check that outlives the hook's own deadline, or that cannot run,
+  # refuses instead of reaching grok's fail-open hook timeout.
+  local slow="$case_dir/slow-check.sh" broken="$case_dir/broken-check.sh" variant="$case_dir/variant-hook.sh"
+  printf '#!/usr/bin/env bash\nsleep 5\nexit 0\n' >"$slow"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$broken"
+  chmod +x "$slow" "$broken"
+  sed "s#$ROOT/bin/fm-arm-pretool-check.sh#$slow#" "$hook" >"$variant"
+  out=$(FM_GROK_PUBLISH_CHECK_SECS=1 grok_pretool "$variant" "$wt" 'gh pr comment 3 --repo acme/widgets --body x')
+  expect_code 2 $? "a check past the deadline must deny: $out"
+  assert_contains "$out" "publish-check-timeout" "the timeout deny names its cause"
+  sed "s#$ROOT/bin/fm-arm-pretool-check.sh#$broken#" "$hook" >"$variant"
+  out=$(grok_pretool "$variant" "$wt" 'ls -la')
+  expect_code 2 $? "a check that fails must deny: $out"
+  assert_contains "$out" "publish-engine-unavailable" "the failure deny names its cause"
+
+  other="$case_dir/other-workspace"
+  mkdir -p "$other"
+  out=$(grok_pretool "$hook" "$other" 'gh pr create --title t --body x')
+  expect_code 0 $? "a grok session outside a firstmate worker must be untouched: $out"
+
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    GROK_HOME="$grok_home" PATH="$fakebin:$PATH" \
+    "$TEARDOWN" "$id" --force >/dev/null 2>&1 || fail "grok teardown failed"
+  mkdir -p "$wt"
+  out=$(grok_pretool "$hook" "$wt" 'gh pr create --title t --body x')
+  expect_code 0 $? "a retired task's workspace must no longer be checked: $out"
+  pass "grok global publish hook denies a worker's unchecked gh write, a timed-out or failed check, and leaves reads, other sessions and retired tasks alone"
+}
+
 test_fm_lock_recognizes_grok_holder() {
   local home fakebin out
   home="$TMP_ROOT/lock-home"
@@ -114,4 +177,5 @@ SH
 
 test_grok_hook_requires_registered_token
 test_grok_teardown_removes_pointer_and_token
+test_grok_publish_hook_checks_worker_gh_writes
 test_fm_lock_recognizes_grok_holder

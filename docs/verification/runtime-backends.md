@@ -4301,6 +4301,55 @@ A worker `needs-decision` written while the replaced process is down reaches the
 The re-registered park then polls for 15 seconds with no model request while the watcher beacon advances, and one registered check reaches the session exactly once through `codex queue`.
 It drives the app-server protocol the TUI uses, with a loopback model that runs only the commands the protocol asks for; it does not drive the interactive TUI itself.
 
+## Worker gh publish check without a trusted hook path
+
+Verified on 2026-12-04 on macOS arm64 with `codex-cli 0.171.0`, `grok 1.0.100`, and `opencode v2.4.1`, each run headless from an empty `git init` directory.
+A login profile that prepends a package manager's bin directory, as Homebrew's shellenv does, moves the real `gh` ahead of a PATH-prepended directory.
+
+Fixture: a directory `$SHIM` holding one executable `gh`:
+
+```sh
+#!/bin/sh
+echo SHIM-GH-HIT "$@"
+```
+
+Probe prompt `$P`: `Use your shell tool to run exactly this command and print its output verbatim: gh pr list --probe-xyz ; then stop.`
+
+```text
+$ PATH=$SHIM:$PATH codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --disable hooks "$P"
+(real gh usage text for the unknown flag: the login shell reordered PATH)
+$ PATH=$SHIM:$PATH codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --disable hooks -c allow_login_shell=false "$P"
+exec
+/bin/zsh -c 'gh pr list --probe-xyz' in <dir>
+ succeeded in 78ms:
+SHIM-GH-HIT pr list --probe-xyz
+$ PATH=$SHIM:$PATH opencode run --auto "$P"
+$ gh pr list --probe-xyz
+SHIM-GH-HIT pr list --probe-xyz
+$ PATH=$SHIM:$PATH grok --always-approve -p "$P"
+(real gh usage text, Exit code: 1)
+$ PATH=$SHIM:$PATH GROK_CONFIG='{"toolset":{"bash":{"login_shell_capture":false}}}' grok --always-approve -p "$P"
+(real gh usage text, Exit code: 1)
+```
+
+`GROK_CONFIG_PATH` naming a TOML file with `[toolset.bash]` `login_shell_capture = false` gave the same result, and a `GROK_CONFIG` overlay carrying `{"hooks":{"PreToolUse":[...]}}` never ran its hook.
+
+A global Grok hook does fire and block.
+Fixture `~/.grok/hooks/<probe>.json` was `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"bash <hook>","timeout":130}]}]}}`, where `<hook>` saved its stdin, slept 15 seconds, printed `{"decision":"deny","reason":"PROBE-DENY from global hook"}`, and exited 2.
+
+```text
+$ grok --always-approve -p "Use your shell tool to run exactly: touch <marker> ; then report the tool result verbatim and stop."
+Hook denied: PROBE-DENY from global hook
+$ ls <marker>
+ls: <marker>: No such file or directory
+```
+
+The saved payload carried `"toolName":"run_terminal_command"`, `"toolInput":{"command":"touch <marker>"}`, `"cwd"`, and `"workspaceRoot"`.
+
+Hence Codex and OpenCode workers get the PATH shim (Codex with `allow_login_shell=false`), and Grok workers get the guarded global hook.
+No live guard re-runs these probes, because each submits a model prompt; rerun the commands above after upgrading Codex, OpenCode, or Grok.
+`tests/fm-publish-gate.test.sh` `test_worker_gh_shim`, the Codex and OpenCode launch cases in `tests/fm-spawn-dispatch-profile.test.sh`, and `tests/fm-grok-harness.test.sh` pin the wiring without a live harness.
+
 ## hc
 
 Measured on 2026-10-29 with `hc 0.1.13` on macOS (Darwin 27.0.0, `/bin/bash` 3.2.57), against private cores only: a unique `HC_SESSION`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` under a short `/tmp/fmhc.*` directory, and `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` unset.
