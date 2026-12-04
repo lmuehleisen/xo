@@ -120,7 +120,7 @@ test_clean_text_is_allowed() {
   reset_judges
   FM_TEST_JUDGE_REFUSE=$NARRATIVE_RE judge_text "$TMP_ROOT/body-clean.md" || fail "a clean PR body should be allowed: $ERR"
   assert_equals allow "$(printf '%s' "$OUT" | jq -r .verdict)" "the verdict JSON says allow"
-  assert_equals codex/gpt-6.1-sol "$(printf '%s' "$OUT" | jq -r .judge)" "the primary judge answered"
+  assert_equals codex/gpt-6.2-sol "$(printf '%s' "$OUT" | jq -r .judge)" "the primary judge answered"
   assert_equals 1 "$(calls)" "one judge call"
   pass "a clean PR title and body are allowed by the primary judge"
 }
@@ -191,6 +191,23 @@ test_fallback_tier_answers() {
   FM_TEST_JUDGE_REFUSE=$NARRATIVE_RE FM_TEST_JUDGE_PI=down judge_text "$TMP_ROOT/body-narrative.md"
   assert_equals 2 "$(calls)" "a refusal is confirmed on the same tier"
   pass "the fallback judge answers when the primary is down, hung, or verdictless, and a refusal requires confirmation"
+}
+
+# A slow codex text review (past the old 40s attempt bound) answers within the
+# default bounds, and its refusal is still confirmed by a second slow call that
+# runs past the old 90s shared budget.
+test_slow_codex_fits_the_default_text_bounds() {
+  reset_judges
+  local started elapsed
+  started=$(date +%s)
+  FM_TEST_JUDGE_CODEX=slow46 FM_TEST_JUDGE_PI=down FM_TEST_JUDGE_REFUSE=$NARRATIVE_RE \
+    judge_text "$TMP_ROOT/body-narrative.md" && fail "the confirmed slow refusal should stand"
+  elapsed=$(($(date +%s) - started))
+  assert_equals codex/gpt-6.2-sol "$(printf '%s' "$OUT" | jq -r .judge)" "the slow codex answered"
+  assert_equals "codex codex" "$(tr '\n' ' ' <"$FM_TEST_JUDGE_CALLS" | sed 's/ $//')" "the refusal was confirmed on codex"
+  assert_contains "$ERR" "stub finding" "names the confirmed finding"
+  [ "$elapsed" -ge 90 ] || fail "both slow calls should have run (took ${elapsed}s)"
+  pass "a slow codex review and its confirmation fit the default text bounds"
 }
 
 test_verdicts_are_cached_by_content() {
@@ -531,6 +548,7 @@ test_clean_text_is_allowed
 test_operator_narrative_is_refused
 test_judge_unavailable_is_refused
 test_fallback_tier_answers
+test_slow_codex_fits_the_default_text_bounds
 test_verdict_from_a_failed_call_is_not_accepted
 test_one_verdict_per_answer
 test_judge_entry_points_run_the_literal_preflight

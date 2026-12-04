@@ -50,7 +50,7 @@
 #
 # JUDGES. A different model family from the Claude-authored code, tried in
 # order until one returns a verdict:
-#   codex  `codex exec` on gpt-6.1-sol, low reasoning, read-only sandbox,
+#   codex  `codex exec` on gpt-6.2-sol, low reasoning, read-only sandbox,
 #          ephemeral, no user config or rules, run from an empty directory;
 #   pi     `pi -p` on xai/grok-4.7, low thinking, no tools, no extensions,
 #          skills, or context files, no session, and the user's own agent
@@ -65,12 +65,19 @@
 # ids); FM_PUBLISH_JUDGE_CODEX_MODEL, FM_PUBLISH_JUDGE_CODEX_EFFORT,
 # FM_PUBLISH_JUDGE_PI_MODEL, and FM_PUBLISH_JUDGE_PI_THINKING retarget them.
 # Each attempt is bounded: FM_PUBLISH_JUDGE_TIMEOUT seconds per attempt
-# (default 25 for text, so both tiers fit inside a tool hook bounded at 60
-# seconds, and 120 for a push). A refusal is checked in a second fresh call
-# on the answering tier, with no first verdict in its prompt. Only findings
-# with the same location, category, and section line range on both runs refuse.
+# (default 50 for text, since codex can take 30-45s on a text review, and 120
+# for a push). A refusal is checked in a second fresh call on the answering
+# tier, with no first verdict in its prompt. Only findings with the same
+# location, category, and section line range on both runs refuse.
 # Disagreement or unavailable confirmation allows; no initial answer refuses.
-# Text calls share a 50-second budget, including fallback and confirmation.
+# Text calls share a 100-second budget, including fallback and confirmation:
+# room for a slow codex answer plus its confirmation, or a codex timeout plus
+# the pi fallback and its confirmation, and no attempt runs past the budget.
+# It fits the hooks that wait on the gh publish guard for Claude workers (no
+# timeout set, so Claude Code's 600s command-hook default) and Pi workers (no
+# bound), and git hooks (no bound). The primary PreToolUse hooks for Codex,
+# Cursor, and Grok (10s) and agy (5s) bound that guard far more tightly than
+# any judge call, so a judged publish from those hooks hits the hook bound.
 #
 # FAIL CLOSED. When no initial judge answers (not installed, signed out, offline,
 # timed out, unparsable), the publication is refused and the refusal names the
@@ -322,7 +329,7 @@ literal_preflight() {
 
 tier_model() { # <tier>
   case "$1" in
-  codex) printf '%s' "${FM_PUBLISH_JUDGE_CODEX_MODEL:-gpt-6.1-sol}" ;;
+  codex) printf '%s' "${FM_PUBLISH_JUDGE_CODEX_MODEL:-gpt-6.2-sol}" ;;
   pi) printf '%s' "${FM_PUBLISH_JUDGE_PI_MODEL:-xai/grok-4.7}" ;;
   *) return 1 ;;
   esac
@@ -506,7 +513,7 @@ judge_once() {
 judge_chunk() {
   local first first_judge first_ms confirmed tier
   CHUNK_DEADLINE=""
-  [ "$2" != text ] || CHUNK_DEADLINE=$(($(now_ms) + 50000))
+  [ "$2" != text ] || CHUNK_DEADLINE=$(($(now_ms) + 100000))
   judge_once "$@"
   [ -n "$CHUNK_VERDICT" ] || return 0
   [ "$(printf '%s' "$CHUNK_VERDICT" | jq -r .verdict)" = refuse ] || return 0
@@ -571,7 +578,7 @@ decide() {
   case "$chunk_chars" in '' | *[!0-9]* | 0) chunk_chars=120000 ;; esac
   seconds=${FM_PUBLISH_JUDGE_TIMEOUT:-}
   case "$seconds" in
-  '' | *[!0-9]* | 0) if [ "$kind" = text ]; then seconds=25; else seconds=120; fi ;;
+  '' | *[!0-9]* | 0) if [ "$kind" = text ]; then seconds=50; else seconds=120; fi ;;
   esac
   n=$(split_material "$material" "$chunk_chars" "$PJ_TMP/chunk")
   if [ "$n" -eq 0 ]; then
