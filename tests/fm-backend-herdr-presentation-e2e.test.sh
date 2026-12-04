@@ -244,6 +244,16 @@ set -u
   done
   printf '\n'
 } >> "$TREEHOUSE_CALL_LOG"
+allocation_args=("$@")
+if [ "${1:-}" = --root ]; then allocation_args=("${@:3}"); fi
+if [ "${ALLOCATION_HANDSHAKE_ROLE:-}" = hold ] &&
+  [ "${allocation_args[0]:-}" = get ] && [ "${allocation_args[1]:-}" = --lease ]; then
+  # Pause before the allocator lock. The fork creates the lease receipt
+  # before this call and only binds the projected pane after it succeeds.
+  printf 'held\n' > "$ALLOCATION_EVENTS"
+  IFS= read -r -t 120 released < "$ALLOCATION_RELEASE" || exit 1
+  [ "$released" = release ] || exit 1
+fi
 # Treehouse's pool allocator is outside the Herdr concurrency contract under
 # test. Serialize its calls so simultaneous recovery spawns cannot race for
 # one pool slot before reaching the Herdr session lock exercised below.
@@ -1363,14 +1373,18 @@ ALLOCATION_HANDSHAKE_ROLE=hold SPAWN_DEADLINE_SECONDS=120 \
 ALLOCATION_HOLDER_PID=$!
 IFS= read -r -t 120 ALLOCATION_EVENT <&8 && [ "$ALLOCATION_EVENT" = held ] \
   || fail "projected spawn did not reach its held lease: $(cat "$TMP_ROOT/allocation-held.err")"
-[ "$(grep '^version=' "$HOME_DIR/state/$ALLOCATION_ID.herdr-presentation")" = version=2 ] \
-  || fail "held allocation fixture did not complete an exact projected binding"
+[ -f "$HOME_DIR/state/$ALLOCATION_ID.treehouse-lease" ] \
+  || fail "held allocation fixture did not publish its lease receipt"
+[ ! -e "$HOME_DIR/state/$ALLOCATION_ID.herdr-presentation" ] \
+  || fail "held allocation fixture bound its projected pane before acquiring the lease"
 (
-  ALLOCATION_HANDSHAKE_ROLE=observe SPAWN_DEADLINE_SECONDS=120 \
-    spawn_task "$CROSS_RESTART_ID" "$SECOND_HOME_A" "$RECOVERY_PROJECT_DIR" > "$TMP_ROOT/cross-restart-resume.out" 2> "$TMP_ROOT/cross-restart-resume.err"
-  status=$?
-  printf 'exited\n' > "$ALLOCATION_EVENTS"
-  exit "$status"
+  if SPAWN_DEADLINE_SECONDS=120 spawn_task "$CROSS_RESTART_ID" "$SECOND_HOME_A" "$RECOVERY_PROJECT_DIR" \
+    > "$TMP_ROOT/cross-restart-resume.out" 2> "$TMP_ROOT/cross-restart-resume.err"; then
+    printf 'resumed\n' > "$ALLOCATION_EVENTS"
+  else
+    printf 'exited\n' > "$ALLOCATION_EVENTS"
+    exit 1
+  fi
 ) &
 ALLOCATION_RESUME_PID=$!
 ALLOCATION_EVENT=
@@ -1383,9 +1397,11 @@ ALLOCATION_RESUME_PID=
 exec 8>&-
 exec 9>&-
 [ "$ALLOCATION_EVENT" = resumed ] \
-  || fail "default exact resume did not reach allocation while sibling lease was held: $(cat "$TMP_ROOT/cross-restart-resume.err")"
+  || fail "default exact resume did not finish while sibling lease acquisition was held: $(cat "$TMP_ROOT/cross-restart-resume.err")"
 [ "$ALLOCATION_STATUS" -eq 0 ] \
   || fail "held projected spawn failed: $(cat "$TMP_ROOT/allocation-held.err")"
+[ "$(grep '^version=' "$HOME_DIR/state/$ALLOCATION_ID.herdr-presentation")" = version=2 ] \
+  || fail "released allocation fixture did not complete an exact projected binding"
 [ "$RESUME_STATUS" -eq 0 ] \
   || fail "cross-home same-identity reclaim failed: $(cat "$TMP_ROOT/cross-restart-resume.err")"
 remember_meta_worktree "$HOME_DIR/state/$ALLOCATION_ID.meta" >/dev/null
