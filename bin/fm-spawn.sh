@@ -8153,8 +8153,8 @@ EOF
     # exceeds it is refused rather than left to grok's fail-open timeout.
     # The script names this spawn's code root, so the last home to spawn a
     # grok worker supplies the checker for every live grok task.
-    # Written beside the hook and renamed over it, so a live grok worker's
-    # concurrent tool call never runs a truncated, empty check.
+    # The script and its registration are each written beside their target
+    # and renamed over it, so a live grok worker never reads a truncated file.
     sq_grok_checker=$(shell_quote "$FM_ROOT/bin/fm-arm-pretool-check.sh")
     sq_grok_timeout_lib=$(shell_quote "$FM_ROOT/bin/fm-timeout-lib.sh")
     publish_hook_tmp=$(mktemp "$GROK_HOOKS_DIR/.fm-publish-check.sh.XXXXXX")
@@ -8194,7 +8194,9 @@ EOF
     chmod +x "$publish_hook_tmp"
     mv -f "$publish_hook_tmp" "$GROK_HOOKS_DIR/fm-publish-check.sh"
     hook_command=$(json_escape "bash $(shell_quote "$GROK_HOOKS_DIR/fm-publish-check.sh")")
-    printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"%s","timeout":130}]}]}}\n' "$hook_command" >"$GROK_HOOKS_DIR/fm-publish-check.json"
+    publish_hook_tmp=$(mktemp "$GROK_HOOKS_DIR/.fm-publish-check.json.XXXXXX")
+    printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"%s","timeout":130}]}]}}\n' "$hook_command" >"$publish_hook_tmp"
+    mv -f "$publish_hook_tmp" "$GROK_HOOKS_DIR/fm-publish-check.json"
     printf 'token=%s\n' "${auth_file##*/}" >"$WT/.fm-grok-turnend"
     exclude_path '.fm-grok-turnend'
     fi
