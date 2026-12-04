@@ -883,36 +883,40 @@ agy_delegate_owned() {  # <dir> <owner-pid> <identity> [env...]; fd 8 passes thr
 }
 
 test_session_lock_agy_delegate_requires_secret_and_opt_in() {
-  local dir owner identity secret=0123456789abcdef0123456789abcdef i
-  dir=$(make_primary_dir "$TMP_ROOT/agy-delegate")
-  "$FAKE_AGY" -c 'exec sleep 60' &
-  owner=$!
-  for i in $(seq 1 50); do
-    bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-session-lock-lib.sh"; fm_harness_pid_alive "$2"' _ "$ROOT" "$owner" && break
-    sleep 0.1
-  done
-  identity=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$owner")
-  [ -n "$identity" ] || fail "agy delegate: could not read the fixture owner identity"
-  printf '%s\n' "$owner" > "$dir/state/.lock"
-  (umask 077; printf 'conversation=c-1\nlock_pid=%s\ndelegate_secret=%s\n' "$owner" "$secret" > "$dir/state/.agy-rewake-channel")
-  : > "$dir/config/agy-async"
+  local dir owner identity name secret i
+  secret=$(printf '%032x' 1)
+  cp "$FAKE_AGY" "$FAKEBIN/antigravity" || fail "could not build the Antigravity process fixture"
+  for name in agy antigravity; do
+    dir=$(make_primary_dir "$TMP_ROOT/agy-delegate-$name")
+    "$FAKEBIN/$name" -c 'exec sleep 60' &
+    owner=$!
+    for i in $(seq 1 50); do
+      bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-session-lock-lib.sh"; fm_harness_pid_alive "$2"' _ "$ROOT" "$owner" && break
+      sleep 0.1
+    done
+    identity=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$owner")
+    [ -n "$identity" ] || fail "agy delegate: could not read the fixture owner identity"
+    printf '%s\n' "$owner" > "$dir/state/.lock"
+    (umask 077; printf 'conversation=c-1\nlock_pid=%s\ndelegate_secret=%s\n' "$owner" "$secret" > "$dir/state/.agy-rewake-channel")
+    : > "$dir/config/agy-async"
 
-  agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret" \
-    || fail "agy delegate: the registration secret on fd 8 must delegate ownership in a config/agy-async home"
-  if agy_delegate_owned "$dir" "$owner" "$identity" </dev/null; then
-    fail "agy delegate: the discoverable owner pid and identity without the secret must be refused"
-  fi
-  if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"not-the-secret"; then
-    fail "agy delegate: a wrong secret must be refused"
-  fi
-  if agy_delegate_owned "$dir" "$owner" "$identity" FM_AGY_DELEGATE_SECRET="$secret" </dev/null; then
-    fail "agy delegate: a secret preset in the environment must be ignored"
-  fi
-  rm -f "$dir/config/agy-async"
-  if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret"; then
-    fail "agy delegate: without config/agy-async the delegation must not exist, even with the secret"
-  fi
-  kill "$owner" 2>/dev/null; wait "$owner" 2>/dev/null
+    agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret" \
+      || fail "agy delegate: the registration secret on fd 8 must delegate ownership in a config/agy-async home"
+    if agy_delegate_owned "$dir" "$owner" "$identity" </dev/null; then
+      fail "agy delegate: the discoverable owner pid and identity without the secret must be refused"
+    fi
+    if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"not-the-secret"; then
+      fail "agy delegate: a wrong secret must be refused"
+    fi
+    if agy_delegate_owned "$dir" "$owner" "$identity" FM_AGY_DELEGATE_SECRET="$secret" </dev/null; then
+      fail "agy delegate: a secret preset in the environment must be ignored"
+    fi
+    rm -f "$dir/config/agy-async"
+    if agy_delegate_owned "$dir" "$owner" "$identity" 8<<<"$secret"; then
+      fail "agy delegate: without config/agy-async the delegation must not exist, even with the secret"
+    fi
+    kill "$owner" 2>/dev/null; wait "$owner" 2>/dev/null
+  done
   pass "session-lock: agy host delegate requires config/agy-async and the registration secret, never the discoverable owner pid and identity alone"
 }
 
