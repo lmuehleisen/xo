@@ -1767,12 +1767,12 @@ SH
   rm -f "$marker"
   # Only the runtimes the shim and its checker need, so the lookup itself
   # finds no gh rather than an interpreter failing first.
-  local tools="$TMP_ROOT/worker-gh-tools" tool
-  mkdir -p "$tools"
+  local shim_tools="$TMP_ROOT/worker-gh-tools" tool
+  mkdir -p "$shim_tools"
   for tool in bash env node dirname jq; do
-    ln -sf "$(command -v "$tool")" "$tools/$tool"
+    ln -sf "$(command -v "$tool")" "$shim_tools/$tool"
   done
-  out=$(cd "$TMP_ROOT" && PATH="$guard:$tools" FM_TEST_RAN="$marker" "$guard/gh" pr view 3 2>&1)
+  out=$(cd "$TMP_ROOT" && PATH="$guard:$shim_tools" FM_TEST_RAN="$marker" "$guard/gh" pr view 3 2>&1)
   [ $? -eq 127 ] || fail "no real gh outside the guard must exit 127: $out"
   assert_contains "$out" "no gh found on PATH outside" "missing gh diagnostic"
   # A file name ending in a newline is checked and passed as that exact name.
