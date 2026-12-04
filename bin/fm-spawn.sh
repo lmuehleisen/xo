@@ -5218,6 +5218,9 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       fi
     fi
   fi
+  if [ "$KIND" = ship ]; then
+    fm_closes_valid "$CLOSES" "$EFFECTIVE_MODE" none "fm-spawn.sh --closes" || exit 1
+  fi
   if [ "$RELAUNCH" -eq 1 ]; then
     BASE_BRANCH=$(fm_meta_get "$RELAUNCH_META" base_branch)
   elif [ "$BASE_BRANCH_SET" -eq 1 ]; then
