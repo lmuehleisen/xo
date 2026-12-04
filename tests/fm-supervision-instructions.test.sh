@@ -84,10 +84,11 @@ test_supervision_host_protocol_on_every_arm_owner() {
     [ "$(printf '%s\n' "$body" | grep -c '^6\. ./afk. writes only the record here')" -eq 1 ] \
       || fail "$harness: the protocol must say once what /afk does here: $body"
     if [ "$harness" = agy ]; then
-      assert_contains "$body" 'The Stop-hook park runs the supervision host' 'agy host startup owner is missing'
+      assert_contains "$body" 'The Stop hook runs the supervision host' 'agy host startup owner is missing'
       assert_contains "$body" 'no verified dialog mirror feeds a supervision session' 'agy attended pass-through is missing'
-      assert_contains "$body" "as a \`watcher\` follow-up" 'agy host hand-back path is missing'
-      assert_contains "$body" 'the next park starts at that turn end' 'agy host boundary must leave re-arm to Stop'
+      assert_contains "$body" 'through the Antigravity wake path above' 'agy host hand-back path is missing'
+      assert_contains "$hosted" 'firstmate watcher wake' 'agy host hand-back must include the opt-in rewaker path'
+      assert_contains "$body" 'end the turn to start the next cycle' 'agy host boundary must leave re-arm to Stop'
       assert_contains "$body" "\`bin/fm-afk-launch.sh start\` refuses the away daemon" 'agy away-host guidance is missing'
     fi
   done
@@ -259,6 +260,26 @@ test_cross_harness_ordinary_continuation_and_repair_matrix() {
   assert_contains "$out" "watcher supervision needs Stop-owned automatic recovery" "claude recovery line lost its neutral automatic-recovery guidance"
   assert_not_contains "$out" "is broken" "claude recovery line claimed failure before verification"
   assert_not_contains "$out" "bin/fm-watch-arm.sh" "claude recovery line must not create a repeatable manual arm loop"
+
+  out=$("$RENDER" --harness agy)
+  assert_contains "$out" "primary harness: agy" "agy heading missing"
+  assert_contains "$out" "Mode: Antigravity Stop-hook-owned supervision." "agy mode line missing"
+  assert_contains "$out" "bin/fm-turnend-guard-agy.sh" "agy block lost the Stop-hook park script name"
+  ordinary=$(printf '%s\n' "$out" | grep -F -- '- Ordinary wake:')
+  assert_contains "$ordinary" "Stop-hook park" "agy default ordinary-wake line lost Stop-hook park"
+  assert_contains "$ordinary" "bin/fm-turnend-guard-agy.sh" "agy ordinary-wake line lost the Stop-hook park script name"
+  assert_not_contains "$ordinary" "bin/fm-watch-arm.sh" "agy ordinary-wake line must not call the manual arm"
+  out=$("$RENDER" --harness agy --repair-line)
+  assert_contains "$out" "Stop-hook park" "agy recovery line lost its Stop-hook park guidance"
+
+  local agy_async_cfg="$TMP_ROOT/agy-async-cfg"
+  mkdir -p "$agy_async_cfg"
+  : > "$agy_async_cfg/agy-async"
+  out=$(FM_CONFIG_OVERRIDE="$agy_async_cfg" "$RENDER" --harness agy)
+  ordinary=$(printf '%s\n' "$out" | grep -F -- '- Ordinary wake:')
+  assert_contains "$ordinary" "the Stop hook (bin/fm-turnend-guard-agy.sh)" "agy opt-in ordinary-wake line must reference the Stop hook"
+  out=$(FM_CONFIG_OVERRIDE="$agy_async_cfg" "$RENDER" --harness agy --repair-line)
+  assert_contains "$out" "Stop hook" "agy opt-in recovery line must reference the Stop hook"
 
   out=$("$RENDER" --harness grok)
   ordinary=$(printf '%s\n' "$out" | grep -F -- '- Ordinary wake:')

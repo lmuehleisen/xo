@@ -303,6 +303,15 @@ The agy crewmate adapter was verified on 2026-09-10 with agy 1.2.0 on macOS on A
 The live guard uses throwaway workspaces on a private tmux socket and checks that the operator's global trusted-workspace list stays unchanged.
 agy updates itself, so re-run the live guard after any upgrade before trusting these facts.
 
+### Orca rendered agy busy reads
+
+Upstream compared the rendered frame and appended stream on macOS with Orca 1.4.286 and agy 1.5.22 on 2026-12-02.
+The rendered screen had the pinned `esc to cancel` and `? for shortcuts` footers, while the corresponding stream omitted them.
+
+`tests/fm-spawn-orca-worktree.test.sh` verifies that the rendered fallback classifies busy from the frame and rejects a fallback stream even when it contains the footer.
+The fork's worker launch still requires its own permission and readiness proof.
+
+
 ### Native Auto workers
 
 Verified on 2026-11-17 with agy 1.5.10: `gemini-4-hydrogen-medium` and `gemini-3.8-flash-high` passed full native admission on Herdr; `gemini-3.8-flash-high` also passed on tmux.

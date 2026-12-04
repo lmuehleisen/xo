@@ -5834,4 +5834,3 @@ assert_no_gh_axi_invocation() {
 }
 
 assert_no_gh_axi_invocation
-
