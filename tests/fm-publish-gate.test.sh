@@ -1732,6 +1732,47 @@ test_policy_text() {
   pass "policy prints the public-text policy"
 }
 
+# The per-task gh shim Codex and OpenCode workers get on PATH
+# (bin/fm-gh-worker-guard.sh): the policy decides the exact argv, a refusal
+# never reaches the real gh, an allowed write and a read reach it unchanged.
+test_worker_gh_shim() {
+  local guard="$TMP_ROOT/worker-gh-guard" realdir="$TMP_ROOT/worker-real-gh" out marker="$TMP_ROOT/worker-gh-ran" envf="$TMP_ROOT/worker-gh-env"
+  mkdir -p "$realdir"
+  cat >"$realdir/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FM_TEST_RAN"
+printf 'real gh ran\n'
+SH
+  chmod +x "$realdir/gh"
+  "$ROOT/bin/fm-gh-worker-guard.sh" install "$guard" || fail "shim install failed"
+  [ -x "$guard/gh" ] || fail "shim install must leave an executable gh"
+  printf 'Adds a retry to the fetcher.\n' >"$TMP_ROOT/body-clean.md"
+  printf 'Built for %s.\n' "$PRIVATE_TERM" >"$TMP_ROOT/body-leak.md"
+  shim() {
+    (cd "$TMP_ROOT" && PATH="$guard:$realdir:$PATH" FM_TEST_RAN="$marker" FM_CONFIG_OVERRIDE="$TMP_ROOT/config" gh "$@" 2>&1)
+  }
+  rm -f "$marker"
+  out=$(shim pr comment 3 --repo acme/widgets --body-file body-leak.md) && fail "a private-term comment must be refused: $out"
+  assert_contains "$out" "fm-gh-worker-guard: REFUSED" "shim refusal prefix"
+  [ ! -e "$marker" ] || fail "a refused write must not reach the real gh"
+  out=$(shim pr create --title t --body x) && fail "a create without --repo must be refused: $out"
+  assert_contains "$out" "gh-no-repo" "shim carries the policy reason"
+  [ ! -e "$marker" ] || fail "a refused create must not reach the real gh"
+  out=$(shim pr comment 3 --repo acme/widgets --body-file body-clean.md) || fail "a clean comment must pass: $out"
+  assert_contains "$out" "real gh ran" "allowed write output"
+  assert_equals "pr comment 3 --repo acme/widgets --body-file body-clean.md" "$(cat "$marker")" "allowed write argv"
+  rm -f "$marker"
+  out=$(shim pr view 3 --json title) || fail "a read must pass: $out"
+  assert_equals "pr view 3 --json title" "$(cat "$marker")" "read argv"
+  rm -f "$marker"
+  out=$(cd "$TMP_ROOT" && PATH="$guard:$TMP_ROOT/empty-path" FM_TEST_RAN="$marker" "$guard/gh" pr view 3 2>&1)
+  [ $? -eq 127 ] || fail "no real gh outside the guard must exit 127: $out"
+  out=$(PATH="/usr/bin:$guard:/bin" "$ROOT/bin/fm-gh-worker-guard.sh" env-file "$guard" "$envf" 2>&1) || fail "env-file failed: $out"
+  out=$(PATH="/usr/bin:$guard:/bin" bash -c '. "$1"; printf "%s" "$PATH"' _ "$envf")
+  assert_equals "$(cd "$guard" && pwd -P):/usr/bin:/bin" "$out" "env-file puts the guard first exactly once"
+  pass "worker gh shim refuses checked writes before the real gh, passes allowed writes and reads"
+}
+
 # Runtime subprocesses use exact stdin bytes, not a shell command's preview.
 test_runtime_stdin_adapter() {
   local body="$TMP_ROOT/runtime-body" out marker="$TMP_ROOT/runtime-received"
@@ -2746,6 +2787,7 @@ test_ci_commits_and_text
 test_squash_sync_trailer_exemption_is_exact_sha
 test_permission_fixtures_pass_the_secret_scan
 test_policy_text
+test_worker_gh_shim
 test_runtime_stdin_adapter
 test_no_mistakes_body_scope
 test_no_mistakes_followup_body

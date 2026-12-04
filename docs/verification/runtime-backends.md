@@ -4118,6 +4118,23 @@ The native TUI fired project SessionStart and asynchronous Stop hooks, and `code
 [Supervision verification](supervision.md#codex-native-model-free-park-2026-10-19) records the commands, ten-minute provider-call comparison, real check delivery, input interrupt, park-death recovery and native-exit cleanup.
 This verifies the primary-session park, not a worker busy-state classifier or a Codex dialog-mirror writer.
 
+## Worker gh publish check without a trusted hook path
+
+Verified on 2026-12-04 on macOS arm64 with `codex-cli 0.171.0`, `grok 1.0.100`, and `opencode v2.4.1`, each run headless in a scratch git directory with a stub `gh` (printing a marker) prepended to PATH and asked to run `gh pr list --probe-xyz`.
+A login profile that prepends a package manager's bin directory, as Homebrew's shellenv does, moves the real `gh` ahead of a PATH-prepended directory.
+
+| Runner | Command | Result |
+|---|---|---|
+| Codex | `codex exec --dangerously-bypass-approvals-and-sandbox --disable hooks "<probe>"` | real `gh` ran: login shell reordered PATH |
+| Codex | same plus `-c allow_login_shell=false` | stub ran: `/bin/zsh -c 'gh pr list --probe-xyz'` printed the marker |
+| OpenCode | `opencode run --auto "<probe>"` | stub ran |
+| Grok | `grok --always-approve -p "<probe>"`, also with `GROK_CONFIG` or `GROK_CONFIG_PATH` setting `toolset.bash.login_shell_capture = false` | real `gh` ran: rc entries still led PATH |
+| Grok | `GROK_CONFIG` overlay carrying a `hooks.PreToolUse` entry | hook did not fire |
+| Grok | global `~/.grok/hooks/<file>.json` PreToolUse, matcher `Bash`, `timeout: 130`, hook sleeping 15s then printing `{"decision":"deny",...}` with exit 2 | `Hook denied: <reason>`, command never ran; payload carried `toolInput.command`, `cwd`, and `workspaceRoot` |
+
+Hence Codex and OpenCode workers get the PATH shim (Codex with `allow_login_shell=false`), and Grok workers get the guarded global hook.
+`tests/fm-publish-gate.test.sh` `test_worker_gh_shim`, the Codex and OpenCode launch cases in `tests/fm-spawn-dispatch-profile.test.sh`, and `tests/fm-grok-harness.test.sh` pin the wiring without a live harness.
+
 ## hc
 
 Measured on 2026-10-29 with `hc 0.1.13` on macOS (Darwin 27.0.0, `/bin/bash` 3.2.57), against private cores only: a unique `HC_SESSION`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` under a short `/tmp/fmhc.*` directory, and `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` unset.

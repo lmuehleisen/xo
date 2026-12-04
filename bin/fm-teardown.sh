@@ -4037,7 +4037,7 @@ cleanup_firstmate_home_children() {
     chmod u+w "$sub_state/$child_id.git-hooks" 2>/dev/null || true
     rm -rf "$sub_state/$child_id.git-hooks" "$sub_state/$child_id.push-guard" \
       "$sub_state/$child_id.cortex-plugin" "$sub_state/$child_id.hermes-hooks" \
-      "$sub_state/$child_id.polytoken-config" \
+      "$sub_state/$child_id.gh-guard" "$sub_state/$child_id.polytoken-config" \
       "$sub_state/$child_id.polytoken-sessions" \
       "$sub_state/$child_id.polytoken-sessions-v1"
   done
@@ -4630,8 +4630,10 @@ chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
 # and the git-hooks dir rather than the flat file list above.
 # state/<id>.cortex-plugin is the per-task Cortex Code plugin directory
 # (bin/fm-cortex-plugin.sh) carrying the busy-state hooks.
+# state/<id>.gh-guard is a Codex or OpenCode worker's checked gh shim
+# directory (bin/fm-gh-worker-guard.sh).
 rm -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \
-  "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" \
+  "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" "$STATE/$ID.gh-guard" \
   "$STATE/$ID.polytoken-config" \
   "$STATE/$ID.polytoken-sessions" "$STATE/$ID.polytoken-sessions-v1"
 # A presentation journal the close path left behind is orphaned once the

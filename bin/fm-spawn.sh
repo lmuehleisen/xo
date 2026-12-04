@@ -3447,6 +3447,10 @@ launch_command_template() { # <harness> <kind> <permission-flags>
   # workspace-write sandbox starts with network access disabled and reviews writes
   # outside the worktree, so networked operations and external task channels may
   # need automatic review before they proceed.
+  # -c allow_login_shell=false keeps the worker's tool shell on the pane's
+  # PATH, whose first entry is the checked gh shim installed below; a login
+  # shell's profile would re-prepend the real gh's directory ahead of it
+  # (verified, codex-cli 0.171.0).
   # A secondmate is a firstmate PRIMARY in its own home, and its turn-end guard,
   # session-start digest, and cd/arm seatbelts are exactly those project hooks
   # (docs/turnend-guard.md, docs/sessionstart-nudge.md, docs/cd-guard.md), so the
@@ -3455,7 +3459,7 @@ launch_command_template() { # <harness> <kind> <permission-flags>
     if [ "$kind" = secondmate ]; then
       printf '%s' '__CODEXBIN__ __MODELFLAG____EFFORTFLAG__--dangerously-bypass-approvals-and-sandbox __CODEXBRIEF__'
     else
-      printf '%s' '__CODEXBIN__ __MODELFLAG____EFFORTFLAG__--dangerously-bypass-approvals-and-sandbox --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" __CODEXBRIEF__'
+      printf '%s' '__CODEXBIN__ __MODELFLAG____EFFORTFLAG__--dangerously-bypass-approvals-and-sandbox --disable hooks -c allow_login_shell=false -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" __CODEXBRIEF__'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT=__OPENCODECONFIG__ opencode --standalone --auto' ;;
@@ -8136,6 +8140,41 @@ EOF
     chmod +x "$GROK_HOOKS_DIR/fm-turn-end.sh"
     hook_command=$(json_escape "bash $(shell_quote "$GROK_HOOKS_DIR/fm-turn-end.sh")")
     printf '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"%s"}]}]}}\n' "$hook_command" >"$GROK_HOOKS_DIR/fm-turn-end.json"
+    # The same untrusted-project-hook limit leaves a grok worker's gh writes
+    # unchecked, so a second guarded global hook runs the publish policy on
+    # PreToolUse for Bash. It fires only for a workspace whose .fm-grok-turnend
+    # pointer names a live registry token (the turn-end auth entry above, which
+    # teardown removes), then hands grok's payload to bin/fm-arm-pretool-check.sh
+    # --publish-only, which renders grok's deny object and exits 2. The 130s
+    # timeout sits above the publish judge's 100s text budget; grok's default
+    # 5s would fail open mid-judge (deny and the long timeout verified live,
+    # grok 1.0.100). The script names this spawn's code root, so the last home
+    # to spawn a grok worker supplies the checker for every live grok task.
+    sq_grok_checker=$(shell_quote "$FM_ROOT/bin/fm-arm-pretool-check.sh")
+    cat >"$GROK_HOOKS_DIR/fm-publish-check.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+auth_dir=$sq_grok_auth_dir
+checker=$sq_grok_checker
+workspace=\${GROK_WORKSPACE_ROOT:-}
+[ -n "\$workspace" ] || exit 0
+p="\$workspace/.fm-grok-turnend"
+[ -f "\$p" ] || exit 0
+first=
+IFS= read -r -n 256 first < "\$p" 2>/dev/null || [ -n "\$first" ] || exit 0
+case "\$first" in token=*) token=\${first#token=} ;; *) exit 0 ;; esac
+case "\$token" in fm.????????????) : ;; *) exit 0 ;; esac
+case "\$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
+[ -f "\$auth_dir/\$token" ] || exit 0
+if [ ! -x "\$checker" ]; then
+  printf '%s\\n' '{"decision":"deny","reason":"[publish-engine-unavailable] the firstmate publish check is missing, so this command is refused until it is restored"}'
+  exit 2
+fi
+exec "\$checker" --publish-only
+EOF
+    chmod +x "$GROK_HOOKS_DIR/fm-publish-check.sh"
+    hook_command=$(json_escape "bash $(shell_quote "$GROK_HOOKS_DIR/fm-publish-check.sh")")
+    printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"%s","timeout":130}]}]}}\n' "$hook_command" >"$GROK_HOOKS_DIR/fm-publish-check.json"
     printf 'token=%s\n' "${auth_file##*/}" >"$WT/.fm-grok-turnend"
     exclude_path '.fm-grok-turnend'
     fi
@@ -8961,6 +9000,24 @@ if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
   GIT_CONFIG_ENV_FILE=$(shell_quote "$LAUNCH_DIR/git-config.$SPAWN_GEN.sh")
   LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-git-strip-ai-trailers.sh") env-file $(shell_quote "$GIT_HOOKS_DIR") $GIT_CONFIG_ENV_FILE && . $GIT_CONFIG_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
 fi
+# Codex and OpenCode ship and scout workers have no pre-tool hook that runs the
+# publish policy (Codex hooks are disabled above, the generated OpenCode plugin
+# carries none), so their pane puts a per-task checked gh shim first on PATH.
+# bin/fm-gh-worker-guard.sh owns the shim, its PATH export, and the check; the
+# export rides the same sourced env-file statement as the git hooks above.
+case "$HARNESS" in
+  codex* | opencode*)
+    if [ "$KIND" != secondmate ]; then
+      GH_GUARD_DIR="$STATE_REAL/$ID.gh-guard"
+      "$FM_ROOT/bin/fm-gh-worker-guard.sh" install "$GH_GUARD_DIR" || {
+        echo "error: could not install the checked gh shim for $ID" >&2
+        exit 1
+      }
+      GH_GUARD_ENV_FILE=$(shell_quote "$LAUNCH_DIR/gh-guard.$SPAWN_GEN.sh")
+      LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-gh-worker-guard.sh") env-file $(shell_quote "$GH_GUARD_DIR") $GH_GUARD_ENV_FILE && . $GH_GUARD_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
+    fi
+    ;;
+esac
 if [ -n "$PUBLISH_IDENTITY" ]; then
   pin_name=$(shell_quote "${PUBLISH_IDENTITY%%$'\t'*}")
   pin_email=$(shell_quote "${PUBLISH_IDENTITY#*$'\t'}")

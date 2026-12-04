@@ -1219,7 +1219,14 @@ test_codex_crewmate_launch_disables_the_hook_layer() {
   # launch rather than any hook.
   assert_contains "$launch" "notify=" \
     "codex crewmate launch lost the turn-end notify program"
-  pass "a codex crewmate launches with no hook layer and keeps its turn-end signal"
+  # With no hook layer, gh writes are checked by the per-task gh shim the pane
+  # puts first on PATH; a login shell's profile would reorder that PATH.
+  assert_contains "$launch" "allow_login_shell=false" \
+    "codex crewmate launch must keep its tool shell off the login profile"
+  assert_contains "$launch" "fm-gh-worker-guard.sh' env-file" \
+    "codex crewmate launch must put the checked gh shim on PATH"
+  [ -x "$HOME_DIR/state/$id.gh-guard/gh" ] || fail "codex crewmate spawn did not install the checked gh shim"
+  pass "a codex crewmate launches with no hook layer, keeps its turn-end signal, and checks gh writes"
 }
 
 test_codex_secondmate_launch_keeps_the_hook_layer() {
@@ -1236,6 +1243,10 @@ test_codex_secondmate_launch_keeps_the_hook_layer() {
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   assert_not_contains "$launch" "--disable hooks" \
     "codex secondmate launch disabled the project hooks its own primary supervision depends on"
+  assert_not_contains "$launch" "fm-gh-worker-guard.sh" \
+    "codex secondmate launch must not get the worker gh shim"
+  assert_not_contains "$launch" "allow_login_shell" \
+    "codex secondmate launch must keep its login shell"
   pass "a codex secondmate keeps the project hook layer its primary session runs on"
 }
 
@@ -1608,7 +1619,11 @@ test_opencode_threads_model_and_effort_variant() {
   assert_not_contains "$launch" "--effort" "opencode launch must not pass unsupported --effort"
   assert_not_contains "$launch" "--variant" "opencode launch must not pass run-only --variant"
   assert_not_contains "$launch" "--thinking" "opencode launch must not pass pi thinking flag"
-  pass "OpenCode receives model and effort through V2 config"
+  # Its worker plugin runs no publish check, so gh writes go through the
+  # per-task checked gh shim the pane puts first on PATH.
+  assert_contains "$launch" "fm-gh-worker-guard.sh' env-file" "OpenCode launch must put the checked gh shim on PATH"
+  [ -x "$HOME_DIR/state/$id.gh-guard/gh" ] || fail "OpenCode spawn did not install the checked gh shim"
+  pass "OpenCode receives model and effort through V2 config and a checked gh"
 }
 
 test_opencode_without_effort_keeps_launch_config_unchanged() {
