@@ -44,8 +44,11 @@ EOF
   exit 2
 }
 
+# Set SQ to $1 single-quoted for a POSIX or fish shell. Parameter expansion,
+# not command substitution, so trailing newlines in an argument survive.
 sq() {
-  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+  local q="'" r="'\\''"
+  SQ="'${1//$q/$r}'"
 }
 
 # Split PATH on colons into ENTRIES without word splitting or globbing.
@@ -64,9 +67,13 @@ install_shim() {
   [ -n "$dir" ] || usage
   (umask 077 && mkdir -p -- "$dir") || return 1
   dir=$(resolve_dir "$dir") || return 1
+  local self target
+  sq "$SCRIPT_DIR/fm-gh-worker-guard.sh"
+  self=$SQ
+  sq "$dir"
+  target=$SQ
   tmp=$(mktemp "$dir/.gh.XXXXXX") || return 1
-  if ! printf '#!/bin/sh\nexec %s run %s "$@"\n' \
-    "$(sq "$SCRIPT_DIR/fm-gh-worker-guard.sh")" "$(sq "$dir")" >"$tmp" ||
+  if ! printf '#!/bin/sh\nexec %s run %s "$@"\n' "$self" "$target" >"$tmp" ||
     ! chmod 700 "$tmp" || ! mv -f "$tmp" "$dir/gh"; then
     rm -f "$tmp"
     return 1
@@ -87,8 +94,9 @@ write_env_file() {
     [ "$real" != "$dir" ] || continue
     new="$new:$entry"
   done
+  sq "$dir$new"
   tmp=$(mktemp "$out.XXXXXX") || return 1
-  if ! printf 'export PATH=%s\n' "$(sq "$dir$new")" >"$tmp" || ! mv -f "$tmp" "$out"; then
+  if ! printf 'export PATH=%s\n' "$SQ" >"$tmp" || ! mv -f "$tmp" "$out"; then
     rm -f "$tmp"
     return 1
   fi
@@ -105,7 +113,8 @@ run_checked() {
   guard=$(resolve_dir "$dir") || guard=$dir
   cmd=gh
   for arg in "$@"; do
-    cmd="$cmd $(sq "$arg")"
+    sq "$arg"
+    cmd="$cmd $SQ"
   done
   err=$("$SCRIPT_DIR/fm-arm-pretool-check.sh" --publish-only --claude --command "$cmd" 2>&1 >/dev/null </dev/null)
   rc=$?

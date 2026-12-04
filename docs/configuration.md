@@ -1628,6 +1628,7 @@ Those inherited values are defaults and rules only; `fm-spawn` still permits a c
 For grok, `fm-spawn.sh` installs one firstmate-owned global turn-end hook under `$GROK_HOME/hooks/`, or `~/.grok/hooks/` when `GROK_HOME` is unset, and drops a per-task `.fm-grok-turnend` pointer in the worktree, with teardown removing the task token and pointer.
 Beside it, a guarded global PreToolUse hook (`fm-publish-check.json`) runs the publish policy for a grok ship or scout worker's shell commands, only in a workspace whose pointer names a live task token.
 For Codex and OpenCode ship and scout workers, `fm-spawn.sh` installs a per-task `state/<id>.gh-guard` directory whose checked `gh` shim leads the worker's PATH (`bin/fm-gh-worker-guard.sh` owns it), and Codex workers launch with `allow_login_shell=false` so a login profile cannot reorder that PATH; teardown removes the directory.
+The T3 Code backend never runs that pane launch, so its Codex workers get no shim and spawn warns that their `gh` writes are unchecked; their pushes still pass the per-task Git hooks.
 For Kimi crews, `fm-spawn.sh` runs `fm-kimi-turnend-hook.sh install`, drops a per-task `.fm-kimi-turnend` pointer in the worktree, and records the matching private registry token for teardown.
 
 Kimi continues to use the captain's normal Kimi home, including the existing config, skills, and memory; Firstmate does not create an isolated Kimi home.

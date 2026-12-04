@@ -8150,8 +8150,11 @@ EOF
     # 5s would fail open mid-judge (deny and the long timeout verified live,
     # grok 1.0.100). The script names this spawn's code root, so the last home
     # to spawn a grok worker supplies the checker for every live grok task.
+    # Written beside the hook and renamed over it, so a live grok worker's
+    # concurrent tool call never runs a truncated, empty check.
     sq_grok_checker=$(shell_quote "$FM_ROOT/bin/fm-arm-pretool-check.sh")
-    cat >"$GROK_HOOKS_DIR/fm-publish-check.sh" <<EOF
+    publish_hook_tmp=$(mktemp "$GROK_HOOKS_DIR/.fm-publish-check.sh.XXXXXX")
+    cat >"$publish_hook_tmp" <<EOF
 #!/usr/bin/env bash
 set -u
 auth_dir=$sq_grok_auth_dir
@@ -8172,7 +8175,8 @@ if [ ! -x "\$checker" ]; then
 fi
 exec "\$checker" --publish-only
 EOF
-    chmod +x "$GROK_HOOKS_DIR/fm-publish-check.sh"
+    chmod +x "$publish_hook_tmp"
+    mv -f "$publish_hook_tmp" "$GROK_HOOKS_DIR/fm-publish-check.sh"
     hook_command=$(json_escape "bash $(shell_quote "$GROK_HOOKS_DIR/fm-publish-check.sh")")
     printf '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"%s","timeout":130}]}]}}\n' "$hook_command" >"$GROK_HOOKS_DIR/fm-publish-check.json"
     printf 'token=%s\n' "${auth_file##*/}" >"$WT/.fm-grok-turnend"
@@ -9005,9 +9009,13 @@ fi
 # carries none), so their pane puts a per-task checked gh shim first on PATH.
 # bin/fm-gh-worker-guard.sh owns the shim, its PATH export, and the check; the
 # export rides the same sourced env-file statement as the git hooks above.
+# The T3 Code backend never runs this pane launch, so it gets no shim; the
+# spawn says so rather than leaving the gap silent.
 case "$HARNESS" in
   codex* | opencode*)
-    if [ "$KIND" != secondmate ]; then
+    if [ "$KIND" != secondmate ] && [ "$BACKEND" = t3code ]; then
+      echo "warning: $ID runs on the t3code backend, which has no checked gh shim; its gh writes are not checked by the publish policy (git pushes still are)" >&2
+    elif [ "$KIND" != secondmate ]; then
       GH_GUARD_DIR="$STATE_REAL/$ID.gh-guard"
       "$FM_ROOT/bin/fm-gh-worker-guard.sh" install "$GH_GUARD_DIR" || {
         echo "error: could not install the checked gh shim for $ID" >&2

@@ -1765,8 +1765,20 @@ SH
   out=$(shim pr view 3 --json title) || fail "a read must pass: $out"
   assert_equals "pr view 3 --json title" "$(cat "$marker")" "read argv"
   rm -f "$marker"
-  out=$(cd "$TMP_ROOT" && PATH="$guard:$TMP_ROOT/empty-path" FM_TEST_RAN="$marker" "$guard/gh" pr view 3 2>&1)
+  # Only the runtimes the shim and its checker need, so the lookup itself
+  # finds no gh rather than an interpreter failing first.
+  local tools="$TMP_ROOT/worker-gh-tools" tool
+  mkdir -p "$tools"
+  for tool in bash env node dirname jq; do
+    ln -sf "$(command -v "$tool")" "$tools/$tool"
+  done
+  out=$(cd "$TMP_ROOT" && PATH="$guard:$tools" FM_TEST_RAN="$marker" "$guard/gh" pr view 3 2>&1)
   [ $? -eq 127 ] || fail "no real gh outside the guard must exit 127: $out"
+  assert_contains "$out" "no gh found on PATH outside" "missing gh diagnostic"
+  # A file name ending in a newline is checked and passed as that exact name.
+  printf 'Built for %s.\n' "$PRIVATE_TERM" >"$TMP_ROOT/body-clean.md"$'\n'
+  out=$(shim pr comment 3 --repo acme/widgets --body-file "body-clean.md"$'\n') && fail "a newline-suffixed leaking file must be refused: $out"
+  [ ! -e "$marker" ] || fail "a refused newline-suffixed write must not reach the real gh"
   out=$(PATH="/usr/bin:$guard:/bin" "$ROOT/bin/fm-gh-worker-guard.sh" env-file "$guard" "$envf" 2>&1) || fail "env-file failed: $out"
   out=$(PATH="/usr/bin:$guard:/bin" bash -c '. "$1"; printf "%s" "$PATH"' _ "$envf")
   assert_equals "$(cd "$guard" && pwd -P):/usr/bin:/bin" "$out" "env-file puts the guard first exactly once"
