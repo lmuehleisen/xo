@@ -96,7 +96,7 @@ case "${1:-} ${2:-}" in
     case "$payload" in
       'cd -- '*) cd_cmd=${payload%%' && '*}; path=${cd_cmd#cd -- }; path=${path#\'}; path=${path%\'}
         printf '%s' "$path" > "$D/cwd"; printf '%s' "$path" > "$D/fg" ;;
-      *'encode launch-brief'* | *'Firstmate operational input waiting: read'*)
+      *'encode launch-brief'* | *'Firstmate operational input waiting: read'* | *'opencode --standalone'*)
         [ ! -f "$D/launch-send-fails" ] || exit 1
         printf '%s\n' "$payload" > "$D/launched-command"
         if [ -f "$D/worker-commits" ]; then
@@ -142,7 +142,12 @@ case "$*" in
 esac
 exit 0
 SH
-  chmod +x "$fb/treehouse" "$fb/herdr" "$fb/polytoken"
+  cat > "$fb/opencode" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --version ] && printf 'opencode v2.0.18\n'
+exit 0
+SH
+  chmod +x "$fb/treehouse" "$fb/herdr" "$fb/polytoken" "$fb/opencode"
   fm_test_fake_sleep_noop "$fb"
   printf '%s\n' "$dir"
 }
@@ -156,6 +161,7 @@ run_lease_spawn() {  # <case-dir> <id> [extra spawn args...]
     FM_FAKE_SLOT="$dir/slot" HOME="$dir/user-home" \
     XDG_CONFIG_HOME="$dir/user-home/.config" CLAUDE_CONFIG_DIR='' \
     FM_POLYTOKEN_READY_POLLS=2 FM_POLYTOKEN_POLL_INTERVAL=0.01 \
+    FM_OPENCODE_READY_POLLS=2 FM_OPENCODE_POLL_INTERVAL=0.01 \
     FM_SPAWN_NO_GUARD=1 \
     "$SPAWN" "$id" "$dir/project" --backend herdr --mode no-mistakes --yolo off "$@" 2>&1
 }
@@ -296,9 +302,10 @@ test_abort_keeps_a_lease_with_a_worker_commit() {
 test_abort_keeps_a_lease_with_ignored_worker_output() {
   local id=lease-worker-ignored dir gitdir
   dir=$(make_lease_case "$id" polytoken)
-  gitdir=$(git -C "$dir/slot" rev-parse --git-dir) || fail "could not locate the leased copy's git dir"
+  gitdir=$(git -C "$dir/slot" rev-parse --path-format=absolute --git-common-dir) || fail "could not locate the leased copy's common git dir"
   mkdir -p "$gitdir/info"
   printf '%s\n' worker.log >> "$gitdir/info/exclude"
+  git -C "$dir/slot" check-ignore -q worker.log || fail "the test did not make worker.log ignored in the leased copy"
   : > "$dir/fake/agent-never-live"
   : > "$dir/fake/worker-ignored"
   : > "$dir/fake/session-lockable"
@@ -334,6 +341,25 @@ test_abort_keeps_the_lease_while_the_pane_is_present() {
   pass "an abort whose pane is still present keeps the lease and names it"
 }
 
+test_opencode_launch_failure_keeps_a_lease_with_a_worker_commit() {
+  local id=lease-opencode-commit dir head_after
+  dir=$(make_lease_case "$id" opencode)
+  : > "$dir/fake/agent-never-live"
+  : > "$dir/fake/worker-commits"
+  : > "$dir/fake/session-lockable"
+  LEASE_OUT=$(run_lease_spawn "$dir" "$id")
+  LEASE_STATUS=$?
+  LEASE_DIR=$dir
+  [ "$LEASE_STATUS" -ne 0 ] || fail "OpenCode unexpectedly became ready in the fake pane"$'\n'"$LEASE_OUT"
+  [ ! -e "$LEASE_DIR/home/state/$id.meta" ] || fail "the failed OpenCode spawn kept its task record"
+  assert_grep 'pane close' "$LEASE_DIR/fake/herdr-log" "the OpenCode launch failure did not close its pane"$'\n'"$LEASE_OUT"
+  [ ! -e "$LEASE_DIR/fake/returned" ] || fail "the OpenCode launch failure returned a copy holding a worker commit"$'\n'"$LEASE_OUT"
+  head_after=$(git -C "$LEASE_DIR/slot" log -1 --format=%s 2>/dev/null || true)
+  [ "$head_after" = worker ] || fail "the worker commit itself was lost or rewritten (head '$head_after')"
+  assert_contains "$LEASE_OUT" "stays leased to $id" "the OpenCode launch failure did not name the lease it keeps"
+  pass "an OpenCode launch failure after delivery keeps a lease with a worker commit"
+}
+
 test_fresh_spawn_leases_and_moves_the_top_level_shell
 test_failed_lease_refuses_without_a_record
 test_aborted_spawn_names_the_lease_it_keeps
@@ -345,5 +371,6 @@ test_abort_keeps_a_lease_with_a_worker_commit
 test_abort_keeps_a_lease_with_ignored_worker_output
 test_abort_keeps_a_dirty_lease_once_the_pane_is_gone
 test_abort_keeps_the_lease_while_the_pane_is_present
+test_opencode_launch_failure_keeps_a_lease_with_a_worker_commit
 
 echo "# all fm-spawn-herdr-lease tests passed"

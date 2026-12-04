@@ -6877,7 +6877,7 @@ opencode_spawn_fail() { # <detail>
       # No brief was attempted. Reuse the abort guards, which still refuse a
       # return when startup plugins wrote content or record rollback fails.
       SPAWN_PRELAUNCH_WIRING=1
-      SPAWN_PRELAUNCH_LEASE=1
+      [ "$HERDR_POSTLAUNCH_LEASE" = 1 ] || SPAWN_PRELAUNCH_LEASE=1
       SPAWN_PRELAUNCH_ENDPOINT_GONE=1
     fi
   else
