@@ -32,7 +32,8 @@
 # background execution is not itself a policy signal.
 #
 # Exit/output contract:
-#   ALLOW - exit 0 and no output.
+#   ALLOW - exit 0 and no output. In a task worker, only the publish policy
+#           is active; primary watcher policy stands down.
 #   DENY - exit 2, a Claude-shaped deny object on stderr, and a Grok-shaped
 #          deny object on stdout unless --claude was supplied.
 #   DENY, --cursor - exit 0 and Cursor's own decision object on stdout. Cursor
@@ -281,7 +282,9 @@ case "$CMD" in
 esac
 PUBLISH_NEEDED=0
 ! publish_needed "$CMD" || PUBLISH_NEEDED=1
-[ "$PUBLISH_ONLY" -eq 0 ] || WATCH_NEEDED=0
+if [ "$PUBLISH_ONLY" -eq 1 ] || [ -n "${FM_TASK_ID:-}" ]; then
+  WATCH_NEEDED=0
+fi
 [ "$WATCH_NEEDED" -eq 1 ] || [ "$PUBLISH_NEEDED" -eq 1 ] || exit 0
 
 # From here the watcher policy still fails open, while a command the publish

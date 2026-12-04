@@ -805,16 +805,20 @@ FM_COMPOSER_MODE_HINT_RE_DEFAULT='^[[:space:]]*(⏵|⏸)'
 # wrap region walks straight into that row and an idle omp pane reads
 # `pending`, the false verdict that skipped the doorbell on the first live omp
 # worker. A row is omp status furniture when it opens with omp's identity cell
-# then a middle dot (`π` under the unicode preset, `󰵗` under nerd: the
-# `icon.omp` of those omp 18.1.11 presets, never an arbitrary short token, so
+# then a middle dot (`π` under the unicode preset, `󰵗` under the omp 18.1.11
+# nerd preset, `` under the omp v19.2.1 nerd-icon minimal and compact
+# presets: the `icon.omp` of those presets, never an arbitrary short token, so
 # a wrapped typed row such as `fix · tests` stays composer input; the ascii
 # preset's `pi` is deliberately absent because that preset's `sep.dot` is
 # ` - `, so its status row never carries a middle dot and a `pi ·` alternative
 # could only ever match typed text), when it opens with one of omp's spinner
-# frames then an elapsed cell, or when it carries the context-usage cell after
-# a middle dot. It is consulted only as the boundary BELOW a bare composer,
-# never on the composer row itself.
-FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
+# frames then an elapsed cell, or when it carries the context-usage cell
+# (`%/NNNK`) after a middle dot. A 1M-context model renders the usage cell as
+# `%/1M`, which is ordinary in typed text (`usage · 7%/1M`), so a `%/1M` row is
+# furniture only through the identity or spinner opening, never by that cell.
+# It is consulted only as the boundary BELOW a bare composer, never on the
+# composer row itself.
+FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗|)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
 # Pi's footer stats row opens at column 0 with the session cost when every
 # token counter is zero (`$0.000 (sub) 5.4%/272k (auto)` on pi 0.85.1).
 # That leading `$` is a cost cell, not a dead-shell prompt, only when a digit
@@ -1230,7 +1234,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_PI_GLYPH=
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH_ROW=-1
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH=
-  local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max pi_title_spaces='' pi_close_spaces
+  local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max pi_title_spaces='' pi_close_spaces pi_title_contiguous=1
   local probe row_glyph row_glyph_row
   local box_glyph_row=-1 box_glyph='' pi_glyph_row=-1 pi_glyph=''
   pi_max=$FM_COMPOSER_PI_MAX_LINES
@@ -1285,7 +1289,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
         if [ -n "$pi_title_spaces" ]; then
           FM_COMPOSER_SCAN_PI_PAIR_TITLED=1
           pi_close_spaces="$indent${trimmed//─/ }"
-          if [ "$pi_title_spaces" != "$pi_close_spaces" ]; then
+          if [ "$pi_title_spaces" != "$pi_close_spaces" ] || [ "$pi_title_contiguous" = 0 ] || [ "$pi_lines" -gt "$pi_max" ]; then
             FM_COMPOSER_SCAN_PI_TITLE_INVALID=1
           fi
         fi
@@ -1301,6 +1305,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
       fi
       pi_open=$row
       pi_title_spaces=''
+      pi_title_contiguous=1
       pi_lines=0
       pi_glyph_row=-1
       pi_glyph=''
@@ -1314,6 +1319,7 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
       pi_title_spaces=${pi_title_spaces/"$FM_COMPOSER_MUSE_VOICE_LABEL"/${FM_COMPOSER_MUSE_VOICE_LABEL//⌥/ }}
       pi_title_spaces=${pi_title_spaces//…/ }
       pi_title_spaces=$(printf '%s' "$pi_title_spaces" | LC_ALL=C sed 's/[!-~]/ /g')
+      pi_title_contiguous=1
       FM_COMPOSER_SCAN_PI_LAST_SEPARATOR=$row
       pi_open=$row
       pi_lines=0
@@ -1322,6 +1328,10 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
     else
       if [ "$pi_open" -ge 0 ]; then
         pi_lines=$((pi_lines + 1))
+        if [ -n "$pi_title_spaces" ] && [ "$pi_glyph_row" -ge 0 ] &&
+          { [ -z "$trimmed" ] || fm_composer_row_has_edge "$trimmed"; }; then
+          pi_title_contiguous=0
+        fi
         if [ "$pi_glyph_row" -lt 0 ] && [ "$row_glyph_row" -ge 0 ]; then
           pi_glyph_row=$row_glyph_row
           pi_glyph=$row_glyph
@@ -2294,28 +2304,6 @@ _fm_composer_bare_is_popup_selection() {  # <plain-screen> <screen> <styled> <ro
   esac
 }
 
-# _fm_composer_bare_rule_sandwich: 0 when bare agent-glyph <row> sits in its
-# own titled composer: a titled rule directly above it and the screen's only
-# unmatched separator directly below it, which is that composer's closing rule.
-#
-# The cursorless staleness rule reads an unmatched separator BELOW a candidate
-# as proof the candidate is scrollback. A titled top rule never opens the
-# separator pair, so the composer's own closing rule becomes that unmatched
-# separator and a genuinely idle composer read `unknown`. Adjacency on BOTH
-# edges keeps the staleness rule intact everywhere else: a glyph stranded in
-# scrollback has transcript rows, not its own rules, around it.
-_fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
-  local plain=$1 row=$2 above below
-  [ "$row" -ge 1 ] || return 1
-  [ "$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR" -eq "$((row + 1))" ] || return 1
-  below=$(_fm_composer_screen_row "$((row + 1))" "$plain")
-  fm_composer_normalize_trim_var below
-  _fm_composer_pi_separator_row "$below" || return 1
-  above=$(_fm_composer_screen_row "$((row - 1))" "$plain")
-  fm_composer_normalize_trim_var above
-  _fm_composer_titled_rule_row "$above" "${below//─/ }"
-}
-
 _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
   local plain=$1 screen=$2 styled=$3 generic=-1 next boundary raw trimmed glyph bare footer=0
   FM_COMPOSER_SELECTED_KIND=
@@ -2649,44 +2637,65 @@ EOF
   printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
 }
 
-# fm_composer_blocking_dialog: name a screen whose next Enter would answer it.
-# Prints the name and returns 0 only for the recorded structure of one dialog:
-# the heading on its own line, then its selected row alone on a row, with the
-# recorded footer as the last non-blank row. A heading buried in a sentence,
-# or a last line that only starts with the same words, is not that dialog.
-# The strings alone are not enough, because a diff, a note, or a test fixture
-# on the pane can quote all of them above a normal composer. A miss returns 1
-# and prints nothing.
-# Recorded 2026-10-05 on Claude Code 2.1.289: /exit while a background shell
-# is still running opens this picker, and its selected row is Exit and stop tasks.
-fm_composer_blocking_dialog() {  # <screen> -> dialog name
-  local screen=${1-}
-  [ -n "$screen" ] || return 1
-  if printf '%s\n' "$screen" | fm_composer_strip_ansi | LC_ALL=C awk '
-    /^[ \t]*Background work is running[ \t\r]*$/ { heading = 1 }
-    heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { selected = 1 }
-    /[^ \t\r]/ { last = $0 }
-    END { exit !(selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/) }
-  '; then
-    printf '%s' 'Claude background-task exit picker'
-    return 0
-  fi
-  return 1
+# Skip the extra scan on ordinary panes without starting a subshell.
+_fm_composer_dialog_candidate() {  # <plain-screen>
+  case "$1" in
+    *'Background work is running'*|*'Hooks need review'*|*'Lifecycle hooks from config and'*|*'t trust · esc back'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
-# A command substitution drops a shell variable, and every composer read runs
-# inside one. The name is therefore written to FM_COMPOSER_DIALOG_SINK when
-# that path is set. The classifier verdict is unchanged. When the sink is
-# unset the name would be discarded, so the match is skipped.
-fm_composer_note_blocking_dialog() {  # <screen>
-  local name=
-  [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ] || return 1
-  if name=$(fm_composer_blocking_dialog "$1"); then
-    printf '%s' "$name" > "$FM_COMPOSER_DIALOG_SINK" || return 1
-    return 0
-  fi
-  : > "$FM_COMPOSER_DIALOG_SINK" || return 1
-  return 1
+# A dialog must have its own ordered rows and end at its footer. A diff,
+# note, or test fixture can quote the same text above a normal composer.
+_fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    # Claude Code 2.1.289: /exit while a background shell is still running.
+    /^[ \t]*Background work is running[ \t\r]*$/ { claude_heading = 1 }
+    claude_heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { claude_selected = 1 }
+
+    # Codex startup consent picker. Any selected option can look like a bare
+    # composer; only recognize the numbered choices below the hook count.
+    /^[ \t]*Hooks need review[ \t\r]*$/ { picker = 1 }
+    picker == 1 && /^[ \t]*(1 hook is|[0-9]+ hooks are) new or changed\.[ \t\r]*$/ { picker = 2 }
+    picker == 2 && /^[ \t]*((›|>) )?1\. Review hooks[ \t\r]*$/ { picker = 3 }
+    picker == 3 && /^[ \t]*((›|>) )?2\. Trust all and continue[ \t\r]*$/ { picker = 4 }
+    picker == 4 && /^[ \t]*((›|>) )?3\. Continue without trusting \(hooks won\047t run\)[ \t\r]*$/ { picker = 5 }
+    picker == 4 && /^[ \t]*((›|>) )?3\. Continue without trusting \(hooks[ \t\r]*$/ { picker = 6 }
+    picker == 6 && /^[ \t]*won\047t run\)[ \t\r]*$/ { picker = 5 }
+
+    # Codex hook browser event list, including the compact table header.
+    /^[ \t]*Hooks[ \t\r]*$/ { browser = 1 }
+    browser == 1 && /^[ \t]*Lifecycle hooks from config and enabled plugins\.[ \t\r]*$/ { browser = 2 }
+    browser == 1 && /^[ \t]*Lifecycle hooks from config and[ \t\r]*$/ { browser = 5 }
+    browser == 5 && /^[ \t]*enabled plugins\.[ \t\r]*$/ { browser = 2 }
+    browser == 2 && /^[ \t]*Event[ \t]+(Installed[ \t]+Active([ \t]+Review)?[ \t]+Description|Active\/Installed)[ \t\r]*$/ { browser = 3 }
+    browser == 3 && /^[ \t]*› [[:alpha:]][[:alnum:]]*[ \t]+[0-9]/ { browser = 4 }
+
+    # Selecting an event opens the per-hook review within the same browser.
+    /^[ \t]*[[:alpha:]][[:alnum:]]* hooks[ \t\r]*$/ { event = 1 }
+    event == 1 && /^[ \t]*› \[!\][ \t]+[0-9]+[ \t]+/ { event = 2 }
+    event == 2 && /^[ \t]*Trust[ \t]+.*review required[ \t\r]*$/ { event = 3 }
+
+    /[^ \t\r]/ { last = $0 }
+    END {
+      if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
+        printf "%s", "Claude background-task exit picker"
+      else if (picker == 5 && last ~ /^[ \t]*(enter confirm · esc skip|Press enter to confirm or esc to go back)[ \t\r]*$/)
+        printf "%s", "Codex hook review picker"
+      else if ((browser == 4 && last ~ /^[ \t]*(t trust all · enter review|enter details) · esc close[ \t\r]*$/) ||
+               (event == 3 && last ~ /^[ \t]*t trust · esc back[ \t\r]*$/))
+        printf "%s", "Codex hook browser"
+      else exit 1
+    }
+  '
+}
+
+# fm_composer_blocking_dialog: name a screen whose next Enter would act on
+# the UI rather than submit text. A miss returns 1 and prints nothing.
+fm_composer_blocking_dialog() {  # <screen> -> dialog name
+  local plain
+  plain=$(printf '%s\n' "${1-}" | fm_composer_strip_ansi)
+  _fm_composer_dialog_candidate "$plain" && _fm_composer_plain_blocking_dialog "$plain"
 }
 
 # fm_composer_blocking_dialog_noted: print the name the latest classify wrote
@@ -2746,9 +2755,22 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
-  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain
-  # Note the dialog before any early return so a pending picker is still named.
-  fm_composer_note_blocking_dialog "$screen" || true
+  local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain dialog=
+  plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
+  if _fm_composer_dialog_candidate "$plain"; then
+    dialog=$(_fm_composer_plain_blocking_dialog "$plain") || dialog=
+  fi
+  # Each read runs in a subshell, so a caller that needs the name supplies a
+  # file. Overwrite it on a miss too, so it never names a previous dialog.
+  if [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+    printf '%s' "$dialog" > "$FM_COMPOSER_DIALOG_SINK" || true
+  fi
+  case "$dialog" in
+    'Codex hook review picker'|'Codex hook browser')
+      # The highlighted row belongs to the overlay, not the composer. A
+      # draft could be hidden behind it, so do not prove the composer empty.
+      printf 'unknown'; return 0 ;;
+  esac
   while IFS= read -r kv; do
     case "$kv" in
       styled=1) styled=1 ;;

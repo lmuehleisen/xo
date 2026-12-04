@@ -62,8 +62,8 @@
 #          upgrade command, which runs no first-install-only step such as
 #          `setup hooks` or a `curl | sh` installer. MISSING stays for absent
 #          tools only.
-#          treehouse is OUTDATED when its installed version lacks
-#          "treehouse get --lease" or "--root" support.
+#          treehouse is OUTDATED below 3.0.1 or without both
+#          "treehouse get --lease" and "--root" support.
 #          gitleaks is MISSING when the home has config/publish-guard (a
 #          secondmate home inherits it) and no gitleaks is on PATH; its install
 #          command is the pinned bin/fm-install-gitleaks.sh.
@@ -971,6 +971,7 @@ if ! BACKEND_TOOLS=$(fm_backend_required_tools "$BACKEND"); then
   BACKEND_TOOLS=""
 fi
 TOOLS="$BACKEND_TOOLS $COMMON_TOOLS"
+TREEHOUSE_MIN=3.0.1
 
 # Lavish floors for the lavish-reply-compatible probe only; this home never
 # requires lavish-axi, and its optional toggle line checks the exact pin in
@@ -1014,6 +1015,12 @@ version_parts_at_least() {  # <major minor patch> <min-version>
   [ "$patch" -ge "$min_patch" ]
 }
 
+
+tool_version_at_least() {  # <tool> <min-version>
+  local parts
+  parts=$(tool_version_parts "$1") || return 1
+  version_parts_at_least "$parts" "$2"
+}
 
 # The installed version an OUTDATED line reports, or "unparseable" when the tool
 # does not report exactly one major.minor.patch triple. It parses with the same
@@ -1605,8 +1612,12 @@ detect_local_tools() {
   # backend actually requires treehouse (every backend except orca, which owns its
   # own worktrees); an orca home must not be told to upgrade a provider it never uses.
   if fm_backend_list_contains "$TOOLS" treehouse \
-    && command -v treehouse >/dev/null 2>&1 && ! treehouse_supports_required_flags; then
-    echo "OUTDATED: treehouse (installed: $(tool_version treehouse); requires --lease and --root support; upgrade: $(upgrade_cmd treehouse))"
+    && command -v treehouse >/dev/null 2>&1; then
+    if ! tool_version_at_least treehouse "$TREEHOUSE_MIN"; then
+      echo "OUTDATED: treehouse (installed: $(tool_version treehouse); requires $TREEHOUSE_MIN; upgrade: $(upgrade_cmd treehouse))"
+    elif ! treehouse_supports_required_flags; then
+      echo "OUTDATED: treehouse (installed: $(tool_version treehouse); requires --lease and --root support; upgrade: $(upgrade_cmd treehouse))"
+    fi
   fi
   if command -v quota-axi >/dev/null 2>&1 && ! fm_quota_axi_compatible; then
     echo "OUTDATED: quota-axi (installed: $(tool_version quota-axi); requires $FM_QUOTA_AXI_MIN; upgrade: $(upgrade_cmd quota-axi))"
@@ -1900,6 +1911,10 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
     && [ -d "$DATA" ] && [ -x "$SCRIPT_DIR/fm-pr-health.sh" ]; then
     "$SCRIPT_DIR/fm-pr-health.sh" arm >/dev/null \
       || echo "MISSING: the PR health monitor could not be armed; owned PRs are not watched"
+  fi
+  if local_phase && [ -e "$CONFIG/pr-follow" ] && [ -f "$DATA/pr-follows.json" ] && command -v jq >/dev/null 2>&1; then
+    "$SCRIPT_DIR/fm-pr-follow.sh" arm >/dev/null \
+      || echo "MISSING: explicitly followed PRs could not be armed"
   fi
   if [ -n "$fleet_sync_pid" ]; then
     wait "$fleet_sync_pid" || true

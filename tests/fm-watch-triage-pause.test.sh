@@ -3,6 +3,38 @@
 # shellcheck source=tests/watch-triage-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
 
+test_pending_park_record_still_rechecks_an_overdue_declared_wait() {
+  local dir state
+  dir=$(paused_until_fixture until-pending-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
+  printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
+  printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=%s\npending=1\n' "$(date +%s)" > "$state/until.review-park"
+  printf '%s' "$(hash_text 'idle, waiting for the reset')" > "$state/.stale-$(watch_window_key test:fm-until)"
+  touch "$state/.last-check"
+  UNTIL_CREW_STATE='state: paused · source: review-park · parked on review' UNTIL_AGENT_CMD=claude until_watch "$dir" 999
+  wait_for_exit "$UNTIL_PID" 100 || { reap "$UNTIL_PID"; fail "a pending park record hid an overdue declared wait"; }
+  grep -F 'stale: test:fm-until' "$dir/watch.out" >/dev/null || fail "the overdue recheck did not print a stale wake: $(cat "$dir/watch.out")"
+  grep -F 'declared clearing time has passed' "$dir/watch.out" >/dev/null \
+    || fail "the overdue recheck gave the wrong reason: $(cat "$dir/watch.out")"
+  grep -qx 'pending=1' "$state/until.review-park" || fail "the pending park record did not survive the watcher"
+  pass "a pending park record still lets an overdue declared wait reach the supervisor"
+}
+
+test_confirmed_park_record_keeps_an_overdue_declared_wait_quiet() {
+  local dir state
+  dir=$(paused_until_fixture until-confirmed-park "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
+  printf 'window=%s\nkind=ship\n' test:fm-until > "$state/until.meta"
+  printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\n' > "$state/until.review-park"
+  touch "$state/.last-check"
+  UNTIL_CREW_STATE='state: paused · source: review-park · parked on review' UNTIL_AGENT_CMD=zsh until_watch "$dir" 999
+  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+    reap "$UNTIL_PID"; fail "a confirmed park record did not keep the watcher polling: $(cat "$dir/watch.out")"
+  fi
+  [ ! -s "$state/.wake-queue" ] || fail "a confirmed park record let a declared wait wake the supervisor"
+  grep -F 'parked on review' "$state/.watch-triage.log" >/dev/null || fail "the park absorb was not logged"
+  reap "$UNTIL_PID"
+  pass "a confirmed park record keeps a declared wait quiet"
+}
+
 # Opt-in config/paused-recheck-silent: an unchanged paused declaration that was
 # already surfaced once is rechecked without a wake; first sight, a changed
 # declaration, a due declared time, and an open decision still wake.
@@ -336,6 +368,8 @@ fm_test_run \
   test_paused_until_that_passed_is_rechecked_before_the_cadence \
   test_pause_ceiling_dated_overdue_pause_opens_one_decision \
   test_pause_ceiling_absent_keeps_old_pauses_on_the_recheck \
+  test_pending_park_record_still_rechecks_an_overdue_declared_wait \
+  test_confirmed_park_record_keeps_an_overdue_declared_wait_quiet \
   test_overdue_resume_race_uses_pause_snapshot \
   test_busy_overdue_pause_does_not_enter_wedge_ladder \
   test_overdue_marker_survives_reconcile_and_closes_on_working \

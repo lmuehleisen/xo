@@ -13,6 +13,9 @@ set -u
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (required by the herdr adapter)"; exit 0; }
 
+# The adapter canonicalizes the socket directory, and /tmp is a symlink on macOS.
+GROUPS_SOCK="$(cd /tmp && pwd -P)/fm-groups-s1.sock"
+
 # A Herdr pane identity leaked in from the developer's own terminal must never
 # route a call anywhere; every call here goes to the scripted fake.
 herdr_forget_inherited_pane

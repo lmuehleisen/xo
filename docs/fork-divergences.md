@@ -241,9 +241,10 @@ Each entry has these one-line fields: `Intent:` with its source, `Class:`, `Seam
 
 - Intent: a quota-ranked route is eligible only with a known in-range spendPriority, a runway that covers the task's completion horizon, and a quota row whose account membership matches the route, with Devin and agy routes ranked from their plan and catalog quota, and only when the route's worker tool is installed at a location its launch resolver searches; `docs/configuration.md` dispatch profiles.
 - Class: intended.
-- Seam: the eligibility hunks in `bin/fm-quota-axi-lib.sh` (including its optional minimum-version argument), `bin/fm-quota-choose.sh`, `bin/fm-dispatch-resolve.sh`, `bin/fm-procevent-quota.sh` (an unknown reading is an error), and `bin/fm-agy-lib.sh`, the installed-tool route gate and its launch-location table (`fm_control_harness_launch_candidates` and `fm_control_harness_executable` in `bin/fm-control-lib.sh`, the launch path in `bin/fm-cursor-lib.sh`, and `resolve_owned_harness_binary` in `bin/fm-spawn.sh`), the quota-array-dispatch skill and agy harness reference, `docs/configuration.md`, and the catalog evidence in fork-only `docs/verification/runtime-backends-fork.md` (shared).
+- Seam: the eligibility hunks in `bin/fm-quota-axi-lib.sh` (including its optional minimum-version argument), `bin/fm-quota-choose.sh`, `bin/fm-dispatch-resolve.sh`, `bin/fm-procevent-quota.sh` (an unknown reading is an error), and `bin/fm-agy-lib.sh`, the installed-tool route gate and its launch-location table (`fm_control_harness_launch_candidates` and `fm_control_harness_executable` in `bin/fm-control-lib.sh`, the launch path in `bin/fm-cursor-lib.sh`, and `resolve_owned_harness_binary` in `bin/fm-spawn.sh`), the quota-array-dispatch skill and agy harness reference, the selected-metric report in `bin/fm-account-quota-lib.sh`, `docs/configuration.md`, and the catalog evidence in fork-only `docs/verification/runtime-backends-fork.md` (shared).
 - Guard: `tests/fm-quota-choose.test.sh`; `tests/fm-dispatch-resolve.test.sh` runway, membership, plan-allowance, and installed-tool cases; `tests/fm-control.test.sh` `test_harness_executable_names`; `tests/fm-procevent-quota.test.sh`; the opt-in live guards fork-only `tests/fm-quota-agy-catalog-live-e2e.test.sh` and `tests/fm-quota-devin-catalog-live-e2e.test.sh`.
 - Upstream: excludes only a route whose runway is already exhausted, without the completion-horizon gate or account-membership matching, and has no Devin or agy plan quota.
+  Its declared-account reporter prints legacy spendPriority only; the fork reports the same metric for all accounts and uses spendPressure when any account snapshot publishes it.
 
 ### pr-readiness-gate
 
@@ -543,9 +544,10 @@ Each entry has these one-line fields: `Intent:` with its source, `Class:`, `Seam
 
 - Intent: a detached Herdr server does not retain a remote caller's output descriptors through a waiting shell wrapper.
 - Class: carried.
-- Seam: the exec-based server launch in `fm_backend_herdr_server_ensure` in `bin/backends/herdr.sh`.
+- Seam: the exec handoff from the background subshell in `fm_backend_herdr_session_leader` in `bin/backends/herdr.sh`.
 - Guard: `tests/fm-backend-herdr.test.sh`.
-- Upstream: launches through a background shell function; drop once its launch closes the same descriptors.
+- Upstream: starts a new session with setsid or Perl and redirects the three standard descriptors, but retains a background shell wrapper that can hold other inherited descriptors.
+  The fork takes session leadership and keeps the exec handoff, including the fallback without either tool.
 
 ### pr-poll-metadata
 

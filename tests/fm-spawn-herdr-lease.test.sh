@@ -60,6 +60,9 @@ SH
 #!/usr/bin/env bash
 set -u
 D=$FM_FAKE_DIR
+if [ -f "$D/model.json" ]; then
+  exec python3 "$FM_PROJECTION_FAKE" "$@"
+fi
 printf '%s\n' "$*" >> "$D/herdr-log"
 if [ "${1:-}" = status ] && [ "${2:-}" = --json ]; then
   if [ -f "$D/old-protocol" ]; then
@@ -162,7 +165,7 @@ run_lease_spawn() {  # <case-dir> <id> [extra spawn args...]
     XDG_CONFIG_HOME="$dir/user-home/.config" CLAUDE_CONFIG_DIR='' \
     FM_POLYTOKEN_READY_POLLS=2 FM_POLYTOKEN_POLL_INTERVAL=0.01 \
     FM_OPENCODE_READY_POLLS=2 FM_OPENCODE_POLL_INTERVAL=0.01 \
-    FM_SPAWN_NO_GUARD=1 \
+    FM_SPAWN_NO_GUARD=1 FM_PROJECTION_FAKE="$ROOT/tests/fixtures/herdr-projection-fake.py" \
     "$SPAWN" "$id" "$dir/project" --backend herdr --mode no-mistakes --yolo off "$@" 2>&1
 }
 
