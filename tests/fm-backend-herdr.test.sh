@@ -2297,7 +2297,7 @@ test_projection_create_uses_exact_response_ids_and_leaves_one_task_pane() {
       fm_backend_herdr_projection_focus_restore() { return 0; }
       token=$(fm_backend_herdr_projection_journal_create "$1" task-p2) || exit 1
       label=$(fm_backend_herdr_projection_workspace_label task-p2 "$token")
-      fm_backend_herdr_projection_create_task /tmp/proj "$label" fm-task-p2 || exit 1
+      fm_backend_herdr_projection_create_task /tmp/proj "$label" fm-task-p2 /tmp/slot || exit 1
       printf "%s %s %s %s %s\n" \
         "$FM_BACKEND_HERDR_PROJECTION_WORKSPACE_ID" \
         "$FM_BACKEND_HERDR_PROJECTION_SEEDED_TAB_ID" \
@@ -2311,8 +2311,8 @@ test_projection_create_uses_exact_response_ids_and_leaves_one_task_pane() {
     || fail "projection journal was not readable"
   assert_contains "$(cat "$log")" $'workspace\x1fcreate\x1f--cwd\x1f/tmp/proj\x1f--label\x1f└ task-p2 · p:'"$token"$'\x1f--no-focus' \
     "projection workspace create did not use the corner label, full token, and --no-focus"
-  assert_contains "$(cat "$log")" $'tab\x1fcreate\x1f--workspace\x1fw9\x1f--cwd\x1f/tmp/proj\x1f--label\x1ffm-task-p2\x1f--no-focus' \
-    "projection task tab did not target the exact new workspace"
+  assert_contains "$(cat "$log")" $'tab\x1fcreate\x1f--workspace\x1fw9\x1f--cwd\x1f/tmp/slot\x1f--label\x1ffm-task-p2\x1f--no-focus' \
+    "projection task tab did not target the exact new workspace in its leased copy"
   assert_contains "$(cat "$log")" $'pane\x1fclose\x1fw9:p1' \
     "projection create did not prune the exact seeded root pane"
   assert_not_contains "$(cat "$log")" $'workspace\x1fclose' \
