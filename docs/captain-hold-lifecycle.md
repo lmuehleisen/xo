@@ -28,6 +28,8 @@ The `answer` subcommand records a resolution and resolves the call in the same a
 It closes a question-shaped call, while `answer --release` frees a captain-gated work item to proceed without completing it.
 `answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way; a quiet record is a present captain and does not refuse.
 It requires a non-empty captain decision file of at most 8192 bytes, durably writes a resolution block carrying the decision digest and a `Resolution mode:` while retaining the leading hold-set stamp until the selected `tasks-axi done` or `tasks-axi unhold` transition succeeds, then removes the stamp, leaving origin metadata ahead of the newest resolution record (the previous body remains preserved below the block and archived through tasks-axi `--archive-body`).
+With [answer words enabled](configuration.md#answer-words-confighold-answer-words), a captain decision must include the displayed option words.
+The command header owns the selection shapes it refuses and the optional `Selected answer:` field.
 If the close is interrupted, the still-held task therefore keeps its original age basis.
 A matching retry also completes any stamp removal left unfinished after the close itself succeeded.
 An exact retry is idempotent only when the requested close mode and actor match the newest record; a drifted answer, a different actor, or a mode mismatch is rejected, while a re-held task accepts a new answer as a new record on top.
@@ -152,6 +154,13 @@ Each wake is keyed to the answer or request, so a replay wakes nobody again, als
 The session holding the home's lock is not woken when it records the answer itself, and neither is a session the delivering channel already wakes: the process-event runner declares `FM_CAPTAIN_ANSWER_ANNOUNCED=1` when the capture reaches the home as its own `check` wake, so a board answer notifies once.
 A wake that cannot be delivered is reported as `actionable:` on stderr rather than undoing the recorded answer.
 `wake_answer_owner` in `bin/fm-captain-hold.sh` owns the mechanics.
+
+| Key | Result |
+| --- | --- |
+| Names no task, names a task that is not captain-held, or names a task already closed | Reported as `skipped:` and feeds nothing. |
+| With answer words enabled, carries only an option selection with an empty or blank label | Reported as `skipped:` naming the missing displayed meaning, and feeds nothing, because the option words are never inferred. |
+| A replay whose answer and requested close mode match the newest record | An idempotent `closed:`. |
+| A replay with a mode or actor mismatch | Skipped. |
 
 ## Evidence-backed reconciliation is not a board control
 

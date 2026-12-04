@@ -32,6 +32,11 @@ unset CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT CURSOR_AGENT \
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-control-lib.sh"
 
+# shellcheck source=bin/fm-busy-lib.sh
+. "$ROOT/bin/fm-busy-lib.sh"
+# shellcheck source=bin/fm-composer-lib.sh
+. "$ROOT/bin/fm-composer-lib.sh"
+
 SPAWN="$ROOT/bin/fm-spawn.sh"
 HARNESS="$ROOT/bin/fm-harness.sh"
 TMP_ROOT=$(fm_test_tmproot fm-agy-harness)
@@ -176,6 +181,11 @@ test_agy_ancestry_matches_only_the_exact_command_name() {
   out=$("$bin" "$probe" | tr -d '\n')
   [ "$out" = agy ] || fail "an exact agy ancestor must detect agy, got '$out'"
 
+  bin=$(build_named_probe "$dir" antigravity) \
+    || fail "could not build the antigravity ancestry probe"
+  out=$("$bin" "$probe" | tr -d '\n')
+  [ "$out" = agy ] || fail "an exact antigravity ancestor must detect agy, got '$out'"
+
   # Anchored, never *agy*: both of these would match a careless glob. They must
   # not merely fail to say agy - they must fall THROUGH to whatever really
   # launched this suite, which is what proves the arm did not fire.
@@ -197,6 +207,12 @@ test_agy_tmux_names_the_native_binary_an_agent() {
   fm_backend_source tmux || fail "fm_backend_source tmux failed"
   got=$(fm_agent_process_classify_name agy)
   [ "$got" = agent ] || fail "tmux liveness must read the agy binary as an agent, got '$got'"
+  got=$(fm_agent_process_classify_name antigravity)
+  [ "$got" = agent ] || fail "tmux liveness must read the antigravity binary as an agent, got '$got'"
+  fm_harness_process_matches antigravity '' \
+    || fail "session-lock liveness must accept the antigravity binary"
+  ! fm_harness_process_matches antigravity-helper '' \
+    || fail "session-lock liveness must reject antigravity fragments"
   got=$(fm_agent_process_classify_name magyk)
   [ "$got" = other ] || fail "tmux liveness must not read magyk as an agent, got '$got'"
   got=$(fm_agent_process_classify_name bash)
@@ -1543,11 +1559,56 @@ test_agy_session_identity() {
   pass 'agy session lock recognizes the exact executable and rejects similar names'
 }
 
+test_agy_busy_tail_needs_the_pinned_status_row() {
+  printf 'working\nesc to cancel\n' | fm_busy_agy_tail_busy \
+    || fail "the esc-to-cancel status row must read busy"
+  printf 'working\n  Generating...\n' | fm_busy_agy_tail_busy \
+    && fail "the free-floating Generating word alone must not read busy" || true
+  printf 'Generating report...\ndone\n? for shortcuts\n>\n' | fm_busy_agy_tail_busy \
+    && fail "echoed worker output naming Generating must not read busy" || true
+  printf 'idle\n? for shortcuts\n>\n' | fm_busy_agy_tail_busy \
+    && fail "an idle footer must not read busy" || true
+  printf 'Generating report...\ndone\n? for shortcuts\n>\n' | fm_busy_lines_match agy \
+    && fail "the delivery guard must not acknowledge on echoed Generating output" || true
+  FM_BUSY_AGY_REGEX='idle' bash -c '. "$0/bin/fm-busy-lib.sh"; printf "idle\n" | fm_busy_agy_tail_busy' "$ROOT" \
+    && fail "an environment override must not change the agy busy signature" || true
+  pass "fm-busy-lib: only the pinned esc-to-cancel row carries the agy busy verdict"
+}
+
+test_agy_busy_signatures_are_harness_scoped() {
+  printf 'esc to cancel\n' | fm_busy_lines_match agy \
+    || fail "harness=agy must match its own esc token"
+  printf 'esc to cancel\n' | fm_busy_lines_match grok \
+    && fail "harness=grok must never borrow agy's esc token" || true
+  printf 'Ctrl+c:cancel\n' | fm_busy_lines_match agy \
+    && fail "harness=agy must never borrow grok's token" || true
+  printf 'esc to cancel\n' | fm_busy_lines_match kimi \
+    && fail "harness=kimi must never borrow agy's token" || true
+  printf 'esc to cancel\n' | fm_busy_lines_match spaceship \
+    && fail "an unverified harness must match nothing" || true
+  pass "fm-composer-lib: agy delivery signatures never cross harnesses"
+}
+
+test_agy_classify_reports_unknown_when_the_marker_scrolls_out() {
+  local statedir busy idle
+  statedir="$TMP_ROOT/classify"; mkdir -p "$statedir"
+  busy=$(fm_busy_classify tmux fake:win agy agy-case-1 "$statedir" 'turn running
+esc to cancel                                                           Gemini 3.8 Flash · low')
+  [ "$busy" = "busy agy-regex" ] || fail "a busy tail must classify busy agy-regex, got '$busy'"
+  idle=$(fm_busy_classify tmux fake:win agy agy-case-2 "$statedir" 'reply landed
+? for shortcuts                                                         Gemini 3.8 Flash · low')
+  [ "$idle" = "unknown agy-regex" ] || fail "a scrolled-out marker must classify unknown, got '$idle'"
+  pass "fm-busy-lib: agy classifies busy on its marker and unknown without it"
+}
+
 test_agy_marker_outranks_inherited_claudecode
 test_agy_marker_is_the_cli_not_the_ide
 test_agy_does_not_claim_the_gemini_identity
 test_agy_marker_yields_to_a_different_native_ancestor
 test_agy_ancestry_matches_only_the_exact_command_name
+test_agy_classify_reports_unknown_when_the_marker_scrolls_out
+test_agy_busy_signatures_are_harness_scoped
+test_agy_busy_tail_needs_the_pinned_status_row
 test_agy_tmux_names_the_native_binary_an_agent
 test_herdr_done_with_live_registry_stays_live
 test_herdr_registered_status_over_a_shell_only_pane_is_stale_not_live

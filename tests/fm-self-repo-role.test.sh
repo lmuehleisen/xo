@@ -672,6 +672,54 @@ test_spawn_consent_agreement() {
 
 # --- fm-promote.sh ----------------------------------------------------------
 
+test_spawn_closes_agreement() {
+  local home out rc id
+  home=$(make_role_home spawn-closes)
+  local fake_tmux="$SPAWN_FAKEBIN/tmux"
+  local SPAWN_FAKEBIN="$home/fakebin"
+  mkdir -p "$SPAWN_FAKEBIN"
+  cp "$fake_tmux" "$SPAWN_FAKEBIN/tmux"
+  # Spawn checks for a pipeline executable but must stop before anything runs it.
+  printf '#!/bin/sh\nexit 99\n' > "$SPAWN_FAKEBIN/no-mistakes"
+  chmod +x "$SPAWN_FAKEBIN/no-mistakes"
+  : > "$home/config/no-mistakes"
+
+  write_ship_brief "$home" spawn-closes-b1
+  write_ship_brief "$home" spawn-closes-b2 " closes=8504"
+  write_ship_brief "$home" spawn-closes-b3 " closes=8504"
+  for id in spawn-closes-b1 spawn-closes-b2 spawn-closes-b3; do
+    printf 'Delivery pipeline: no-mistakes\n' >> "$home/data/$id/brief.md"
+  done
+
+  rc=0
+  out=$(run_spawn "$home" spawn-closes-b1 "$ROOT" claude --mode no-mistakes --yolo off --closes 8504) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a flag-without-brief linked issue must refuse"
+  assert_contains "$out" "closes mismatch for spawn-closes-b1" "a flag without a matching brief token must refuse"
+  assert_absent "$home/state/spawn-closes-b1.meta" "a mismatched spawn must write no metadata"
+
+  rc=0
+  out=$(run_spawn "$home" spawn-closes-b2 "$ROOT" claude --mode no-mistakes --yolo off) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a brief-without-flag linked issue must refuse"
+  assert_contains "$out" "closes mismatch for spawn-closes-b2" "a brief token without the flag must refuse"
+
+  out=$(run_spawn "$home" spawn-closes-b3 "$ROOT" claude --mode no-mistakes --yolo off --closes 8504)
+  assert_contains "$out" "spawn refused for spawn-closes-b3" "matching linked issue must reach the self-repository gate"
+
+  rc=0
+  out=$(run_spawn "$home" spawn-closes-b4 "$ROOT" claude --mode direct-PR --yolo off --closes 8504) || rc=$?
+  [ "$rc" -ne 0 ] || fail "--closes on direct-PR must refuse"
+  assert_contains "$out" "no-mistakes pipeline only" "the direct-PR refusal must name the pipeline"
+
+  rm "$home/config/no-mistakes"
+  write_ship_brief "$home" spawn-closes-b5 " closes=8504"
+  rc=0
+  out=$(run_spawn "$home" spawn-closes-b5 "$ROOT" claude --mode no-mistakes --yolo off --closes 8504) || rc=$?
+  [ "$rc" -ne 0 ] || fail "--closes on a remapped direct-PR task must refuse"
+  assert_contains "$out" "no-mistakes pipeline only" "the remapped direct-PR refusal must name the pipeline"
+  assert_absent "$home/data/spawn-closes-b5/launch-brief.md" "the refusal must not publish a launch brief"
+  pass "fm-spawn.sh: a linked issue must agree between the brief and the flag and ships on no-mistakes only"
+}
+
 test_promote_gate_on_self_repo() {
   local home meta out rc
   home=$(make_role_home promote-user)
@@ -736,6 +784,7 @@ test_brief_consent_flag_bounds
 test_brief_self_repo_pre_gate
 test_spawn_gate_on_self_repo
 test_spawn_consent_agreement
+test_spawn_closes_agreement
 test_promote_gate_on_self_repo
 test_secondmate_spawn_refuses_consent_flag
 

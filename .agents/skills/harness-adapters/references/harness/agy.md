@@ -10,7 +10,7 @@ agy updates itself often and without asking, so treat every version-scoped fact 
 
 | Fact | Value |
 |---|---|
-| Binary | Absolute `agy` from `PATH`, resolved once and refused if absent. A single self-updating Go binary; the installed path is the real executable, not a launcher. |
+| Binary | Absolute `agy` from `PATH`, resolved once and refused if absent. A single self-updating Go binary; the installed path is the real executable, not a launcher. The live process name is `agy` or `antigravity`. |
 | Launch | Native Auto uses `--prompt-interactive` for a synthetic readiness turn, then verifies activation before delivering the task brief; manual launches retain `-i`; headless `-p` is never a worker route. |
 | Directory grants | `--add-dir`, repeatable and mandatory - see "Worker directory grants". |
 | Approvals | New Auto workers use verified native Auto plus deterministic task constraints. Manual retains native review. See "Approvals" below. |
@@ -119,7 +119,7 @@ Worker hooks additionally carry a log-only observer: every tool call appends one
 
 Primary and secondmate supervision follow upstream's SessionStart/Stop-park implementation.
 `../../../../../docs/sessionstart-nudge.md` owns run-tier startup and source routing.
-`../../../../../docs/turnend-guard.md` owns synchronous Stop parking, lock checks, supersession and bounded repair.
+`../../../../../docs/turnend-guard.md` owns the synchronous Stop park and opt-in detached rewaker, including lock checks, supersession and bounded repair.
 `../../../../../docs/supervision-protocols/agy.md` owns the operating instructions; the Stop hook is the sole routine re-arm owner.
 Use a fresh or restarted supervisor for cutover so an old model-owned background arm cannot compete with the Stop park.
 Shared PreToolUse owners receive `--agy` directly, preserving publication denials and silent abstention to native review on permitted commands.

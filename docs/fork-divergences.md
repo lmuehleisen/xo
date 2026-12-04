@@ -179,6 +179,7 @@ Each entry has these one-line fields: `Intent:` with its source, `Class:`, `Seam
 - Seam: fork-only `bin/fm-publish-gate.sh`, `bin/fm-publish-judge.sh`, `bin/fm-gh-publish-policy.mjs`, `bin/fm-gh-publish-exec.mjs`, `bin/fm-git-publish-exec.mjs`, `bin/fm-no-mistakes-body.mjs`, `bin/fm-install-gitleaks.sh`, and `.github/workflows/pr-text.yml`, plus the `publish-identity` job in `.github/workflows/ci.yml`, the publish-policy hunks in `bin/fm-arm-pretool-check.sh` (shared), where a command the publish policy must see fails closed, the nested publish-guard inheritance in `bin/fm-config-inherit-lib.sh` and `bin/fm-remote-inherit.sh`, and the gate hunks in `bin/fm-git-strip-ai-trailers.sh` and `bin/fm-spawn.sh` (shared), where `config/keep-ai-trailers` skips only the trailer strip and the per-task hooks stay installed so the gate still runs, plus the neutral marked-cwd fixture in `tests/fm-backend-paseo.test.sh`.
   Worker coverage without a trusted hook path: fork-only `bin/fm-gh-worker-guard.sh`, the Codex and OpenCode checked `gh` shim and Codex `allow_login_shell=false` hunks and the Grok global publish hook hunk in `bin/fm-spawn.sh`, and the shim cleanup hunks in `bin/fm-teardown.sh` and `bin/fm-control-lib.sh` (shared).
   Inside the gate, `TRAILER_EXEMPT_COMMITS` accepts upstream's own co-author trailers on the exact squashed PR 119 sync commit `58bfd65550e9fda41b06c06293353c2702b1d26d` only, while every other scan still runs on it; that entry is keyed to the one commit, never a pattern, so real leaks stay refused.
+  Primary-hook stand-down preserves the independent shell publication policy through `bin/fm-arm-pretool-check.sh`; worker-specific hook registrations retain their own policy.
 - Guard: fork-only `tests/fm-publish-gate.test.sh`, including its `test_squash_sync_trailer_exemption_is_exact_sha` case, `tests/fm-publish-judge.test.sh`, and `tests/fm-spawn-identity-pin.test.sh`; the keep-ai-trailers cases in `tests/fm-spawn-dispatch-profile.test.sh`; the publish fail-closed cases in `tests/fm-arm-pretool-check.test.sh`; fork-only `tests/fm-pi-worker-publish-policy-live-e2e.test.sh`; `test_worker_gh_shim` in `tests/fm-publish-gate.test.sh`, the Codex and OpenCode launch cases in `tests/fm-spawn-dispatch-profile.test.sh`, and `test_grok_publish_hook_checks_worker_gh_writes` in `tests/fm-grok-harness.test.sh`.
 - Upstream: has no publish gate, and `config/keep-ai-trailers` removes the per-task hooks entirely.
 
@@ -240,11 +241,12 @@ Each entry has these one-line fields: `Intent:` with its source, `Class:`, `Seam
 
 ### quota-routing-eligibility
 
-- Intent: a quota-ranked route is eligible only with a known in-range spendPriority, a runway that covers the task's completion horizon, and a quota row whose account membership matches the route, with Devin and agy routes ranked from their plan and catalog quota, and only when the route's worker tool is installed at a location its launch resolver searches; `docs/configuration.md` dispatch profiles.
+- Intent: a quota-ranked route is eligible only with a known, in-range value for the selected spend metric, a runway that covers the task's completion horizon, and a quota row whose account membership matches the route. The intake selects `spendPressure` when published and legacy `spendPriority` otherwise. Devin and agy routes use their plan and catalog quota. Routes require the worker tool at a location its launch resolver searches. See dispatch profiles in `docs/configuration.md`.
 - Class: intended.
-- Seam: the eligibility hunks in `bin/fm-quota-axi-lib.sh` (including its optional minimum-version argument), `bin/fm-quota-choose.sh`, `bin/fm-dispatch-resolve.sh`, `bin/fm-procevent-quota.sh` (an unknown reading is an error), and `bin/fm-agy-lib.sh`, the installed-tool route gate and its launch-location table (`fm_control_harness_launch_candidates` and `fm_control_harness_executable` in `bin/fm-control-lib.sh`, the launch path in `bin/fm-cursor-lib.sh`, and `resolve_owned_harness_binary` in `bin/fm-spawn.sh`), the quota-array-dispatch skill and agy harness reference, `docs/configuration.md`, and the catalog evidence in fork-only `docs/verification/runtime-backends-fork.md` (shared).
-- Guard: `tests/fm-quota-choose.test.sh`; `tests/fm-dispatch-resolve.test.sh` runway, membership, plan-allowance, and installed-tool cases; `tests/fm-control.test.sh` `test_harness_executable_names`; `tests/fm-procevent-quota.test.sh`; the opt-in live guards fork-only `tests/fm-quota-agy-catalog-live-e2e.test.sh` and `tests/fm-quota-devin-catalog-live-e2e.test.sh`.
+- Seam: the eligibility hunks in `bin/fm-quota-axi-lib.sh` (including its optional minimum-version argument), `bin/fm-quota-choose.sh`, `bin/fm-dispatch-resolve.sh`, `bin/fm-procevent-quota.sh` (an unknown reading is an error), and `bin/fm-agy-lib.sh`, the installed-tool route gate and its launch-location table (`fm_control_harness_launch_candidates` and `fm_control_harness_executable` in `bin/fm-control-lib.sh`, the launch path in `bin/fm-cursor-lib.sh`, and `resolve_owned_harness_binary` in `bin/fm-spawn.sh`), the quota-array-dispatch skill and agy harness reference, the selected-metric report in `bin/fm-account-quota-lib.sh`, `docs/configuration.md`, and the catalog evidence in fork-only `docs/verification/runtime-backends-fork.md` (shared).
+- Guard: `tests/fm-quota-choose.test.sh`; `tests/fm-dispatch-resolve.test.sh` runway, membership, plan-allowance, and installed-tool cases; `tests/fm-control.test.sh` `test_harness_executable_names`; `tests/fm-procevent-quota.test.sh`; `tests/fm-claude-account-quota.test.sh` and `tests/fm-codex-account-quota.test.sh` for declared-account reports; the opt-in live guards fork-only `tests/fm-quota-agy-catalog-live-e2e.test.sh` and `tests/fm-quota-devin-catalog-live-e2e.test.sh`.
 - Upstream: excludes only a route whose runway is already exhausted, without the completion-horizon gate or account-membership matching, and has no Devin or agy plan quota.
+  Its declared-account reporter prints legacy spendPriority only; the fork reports the same metric for all accounts and uses spendPressure when any account snapshot publishes it.
 
 ### pr-readiness-gate
 
@@ -544,9 +546,10 @@ Each entry has these one-line fields: `Intent:` with its source, `Class:`, `Seam
 
 - Intent: a detached Herdr server does not retain a remote caller's output descriptors through a waiting shell wrapper.
 - Class: carried.
-- Seam: the exec-based server launch in `fm_backend_herdr_server_ensure` in `bin/backends/herdr.sh`.
+- Seam: the exec handoff from the background subshell in `fm_backend_herdr_session_leader` in `bin/backends/herdr.sh`.
 - Guard: `tests/fm-backend-herdr.test.sh`.
-- Upstream: launches through a background shell function; drop once its launch closes the same descriptors.
+- Upstream: starts a new session with setsid or Perl and redirects the three standard descriptors, but retains a background shell wrapper that can hold other inherited descriptors.
+  The fork takes session leadership and keeps the exec handoff, including the fallback without either tool.
 
 ### pr-poll-metadata
 
@@ -595,6 +598,14 @@ Each entry has these one-line fields: `Intent:` with its source, `Class:`, `Seam
 - Seam: the takeover wait in `take_over_cycle` in `bin/fm-watch-arm.sh`, its note in `docs/watcher-continuity.md`, and evidence in `docs/verification/supervision.md` (shared).
 - Guard: `tests/fm-supervision-host-fork.test.sh` `test_host_takeover_waits_full_stop_bound` and its decimal and prefixed-receipt variants.
 - Upstream: waits five seconds after TERM before a plain attach, losing the handover snapshot on a slow exit; drop once its takeover honors the full stop allowance.
+
+### watcher-meta-index-cost
+
+- Intent: validate indexed watcher lookups with one ordered pass over the earlier metadata paths while retaining freshness checks.
+- Class: carried.
+- Seam: the ordered path comparison in `fm_backend_meta_index_lookup` in `bin/fm-backend.sh` (shared).
+- Guard: `tests/fm-watch-meta-index.test.sh` covers first-match ordering, changed prefixes, and same-tick creates.
+- Upstream: searches the full captured path list for each earlier file. Drop the fork fix once upstream bounds each validation to a single pass.
 
 ### scout-readonly-cleanup
 
