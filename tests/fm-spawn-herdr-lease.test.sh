@@ -104,6 +104,9 @@ case "${1:-} ${2:-}" in
           git -C "$FM_FAKE_SLOT" add README.md || exit 1
           git -C "$FM_FAKE_SLOT" -c user.name=Test -c user.email=test@example.com commit -m worker >/dev/null || exit 1
         fi
+        if [ -f "$D/worker-ignored" ]; then
+          echo ignored-worker-output > "$FM_FAKE_SLOT/worker.log"
+        fi
         [ -f "$D/agent-never-live" ] || : > "$D/herdr-agent-live" ;;
     esac
     exit 0 ;;
@@ -289,6 +292,26 @@ test_abort_keeps_a_lease_with_a_worker_commit() {
   pass "an abort whose copy holds a worker commit keeps the lease"
 }
 
+test_abort_keeps_a_lease_with_ignored_worker_output() {
+  local id=lease-worker-ignored dir gitdir
+  dir=$(make_lease_case "$id" polytoken)
+  gitdir=$(git -C "$dir/slot" rev-parse --git-dir) || fail "could not locate the leased copy's git dir"
+  mkdir -p "$gitdir/info"
+  printf '%s\n' worker.log >> "$gitdir/info/exclude"
+  : > "$dir/fake/agent-never-live"
+  : > "$dir/fake/worker-ignored"
+  : > "$dir/fake/session-lockable"
+  LEASE_OUT=$(run_lease_spawn "$dir" "$id" --model zai/glm-5.3-flash --effort low)
+  LEASE_STATUS=$?
+  LEASE_DIR=$dir
+  [ "$LEASE_STATUS" -ne 0 ] || fail "spawn succeeded although its launch was not delivered"$'\n'"$LEASE_OUT"
+  [ ! -e "$LEASE_DIR/home/state/$id.meta" ] || fail "the failed spawn kept its task record"
+  [ ! -e "$LEASE_DIR/fake/returned" ] || fail "the abort returned a copy holding ignored worker output"
+  [ -f "$LEASE_DIR/slot/worker.log" ] || fail "the ignored worker output itself was lost"
+  assert_contains "$LEASE_OUT" "stays leased to $id" "an abort that kept ignored worker output did not name the lease it keeps"
+  pass "an abort whose copy holds ignored worker output keeps the lease"
+}
+
 test_abort_keeps_a_dirty_lease_once_the_pane_is_gone() {
   local id=lease-pane-gone-dirty
   abort_polytoken_spawn "$id" dirty session-lockable
@@ -318,6 +341,7 @@ test_ambiguous_task_create_keeps_the_lease
 test_pre_create_refusal_returns_a_clean_lease
 test_abort_returns_a_clean_lease_once_the_pane_is_gone
 test_abort_keeps_a_lease_with_a_worker_commit
+test_abort_keeps_a_lease_with_ignored_worker_output
 test_abort_keeps_a_dirty_lease_once_the_pane_is_gone
 test_abort_keeps_the_lease_while_the_pane_is_present
 

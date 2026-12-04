@@ -162,6 +162,15 @@ case "${1:-} ${2:-}" in
     done
     ;;
 esac
+if [ "${1:-} ${2:-}" = "pane run" ] && [ -d "$POST_CREATE_ABORT_CONTROL" ]; then
+  for task_dir in "$POST_CREATE_ABORT_CONTROL"/abort-*; do
+    [ -f "$task_dir/task-pane" ] && [ ! -e "$task_dir/cd-refused" ] || continue
+    [ "${3:-}" = "$(cat "$task_dir/task-pane")" ] || continue
+    case "${4:-}" in
+      'cd -- '*) : > "$task_dir/cd-refused"; exit 1 ;;
+    esac
+  done
+fi
 if out=$(env PATH="$HERDR_ORIGINAL_PATH" "$HERDR_LAB_HELPER" run "$HERDR_LAB_SESSION" "$@"); then
   status=0
 else
@@ -235,11 +244,6 @@ set -u
   done
   printf '\n'
 } >> "$TREEHOUSE_CALL_LOG"
-if [ -d "$POST_CREATE_ABORT_CONTROL" ] && [ "${1:-}" = get ]; then
-  # Fail the lease after the projected pane is created, exercising the
-  # post-create abort cleanup without consuming a real pool slot.
-  exit 0
-fi
 # Treehouse's pool allocator is outside the Herdr concurrency contract under
 # test. Serialize its calls so simultaneous recovery spawns cannot race for
 # one pool slot before reaching the Herdr session lock exercised below.
@@ -899,12 +903,13 @@ if wait "$ABORT_A_PID"; then ABORT_A_STATUS=0; else ABORT_A_STATUS=$?; fi
 if wait "$ABORT_B_PID"; then ABORT_B_STATUS=0; else ABORT_B_STATUS=$?; fi
 finish_concurrent_expected_abort abort-a "$ABORT_A_STATUS" "$TMP_ROOT/abort-a.out" "$TMP_ROOT/abort-a.err"
 finish_concurrent_expected_abort abort-b "$ABORT_B_STATUS" "$TMP_ROOT/abort-b.out" "$TMP_ROOT/abort-b.err"
-# The armed provider stub returns no lease path after projected creation, so
-# spawn refuses before cd while exercising the same post-create cleanup path.
-grep -F "returned no worktree path" "$TMP_ROOT/abort-a.err" >/dev/null 2>&1 \
-  || fail "post-create abort fixture A did not reach the armed validation failure"
-grep -F "returned no worktree path" "$TMP_ROOT/abort-b.err" >/dev/null 2>&1 \
-  || fail "post-create abort fixture B did not reach the armed validation failure"
+# The first post-create cd into each leased copy is refused. The pane already
+# starts in that copy, so the failure exercises post-create abort cleanup while
+# leaving the exact pane verifiable and removable.
+[ -e "$POST_CREATE_ABORT_CONTROL/abort-a/cd-refused" ] \
+  || fail "post-create abort fixture A did not reach the armed transport failure: $(cat "$TMP_ROOT/abort-a.err")"
+[ -e "$POST_CREATE_ABORT_CONTROL/abort-b/cd-refused" ] \
+  || fail "post-create abort fixture B did not reach the armed transport failure: $(cat "$TMP_ROOT/abort-b.err")"
 ABORT_A_PANE=$(cat "$POST_CREATE_ABORT_CONTROL/abort-a/task-pane")
 ABORT_B_PANE=$(cat "$POST_CREATE_ABORT_CONTROL/abort-b/task-pane")
 ABORT_SEQUENCE=$(sed -n "$((ABORT_FOCUS_START + 1)),\$p" "$FOCUS_AUDIT_LOG" | awk -F '\t' -v a="$ABORT_A_PANE" -v b="$ABORT_B_PANE" '
