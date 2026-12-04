@@ -34,6 +34,10 @@ test_aborted_run_superseded_by_busy_verdict() {
   abort_absorb_case abort-on cancelled 'cancelled: aborted by user' busy 2000 on
   signal_crew_provably_working "$STATE/abort.turn-ended" \
     || fail "flag on: aborted run with a newer busy verdict was not absorbed"
+  abort_absorb_case abort-relative cancelled 'cancelled: aborted by user' busy 2000 on
+  printf 'worktree=wt\nkind=ship\nharness=claude\nwindow=%%1\n' > "$STATE/abort.meta"
+  (cd "${STATE%/state}" && NM_HOME=../nm signal_crew_provably_working "$STATE/abort.turn-ended") \
+    || fail "flag on: a relative run-store path could not be read"
   abort_absorb_case abort-gate-abort failed 'step review: aborted by user' busy 2000 on
   signal_crew_provably_working "$STATE/abort.turn-ended" \
     || fail "flag on: a run failed by a gate abort without a reason was not absorbed"

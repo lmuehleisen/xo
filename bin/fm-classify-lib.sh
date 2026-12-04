@@ -3112,7 +3112,7 @@ crew_aborted_run_superseded_by_busy() {  # <id>
 import sqlite3, sys
 from contextlib import closing
 from pathlib import Path
-with closing(sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+with closing(sqlite3.connect(Path(sys.argv[1]).absolute().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
     r = db.execute("SELECT status, COALESCE(error, \"\"), updated_at FROM runs WHERE id = ?", (sys.argv[2],)).fetchall()
 if len(r) == 1 and isinstance(r[0][2], int):
     print("%s\t%s\t%d" % r[0])
