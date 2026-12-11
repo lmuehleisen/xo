@@ -2045,7 +2045,8 @@ spawn_endpoint_absent() {
 # Returning a slot needs more than the cheap read above, which on Herdr,
 # Zellij, and cmux takes any failed call for a missing pane. Only a
 # structured not-found proves the pane shell has left the slot, the rule
-# teardown uses: tmux reports it as missing and Herdr as pane_not_found.
+# teardown uses: tmux reports it as missing, Herdr as pane_not_found, and
+# Herdr Core as not_found for the terminal address.
 # Zellij and cmux have no such read, so their endpoint is never proven gone
 # and unknown keeps the lease.
 spawn_endpoint_proven_absent() {
@@ -2057,6 +2058,10 @@ spawn_endpoint_proven_absent() {
     herdr)
       fm_backend_source herdr || return 1
       fm_backend_herdr_endpoint_confirmed_gone "$T" && return 0
+      ;;
+    hc)
+      fm_backend_source hc || return 1
+      [ "$(fm_backend_hc_endpoint_state "$T")" = absent ] && return 0
       ;;
   esac
   return 1

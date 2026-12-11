@@ -1430,9 +1430,18 @@ case "$1" in
        labels:{"firstmate.task":$task, "firstmate.home":$home}}' > "$dir/terminal.json"
     echo '{"address":"t1"}'
     ;;
-  get) [ -f "$dir/terminal.json" ] || exit 3; cat "$dir/terminal.json" ;;
+  get)
+    if [ -f "$dir/terminal.json" ]; then
+      cat "$dir/terminal.json"
+    elif [ -e "$dir/unreadable-after-remove" ]; then
+      exit 1
+    else
+      exit 3
+    fi
+    ;;
   send)
     case "${*: -1}" in
+      'cd -- '*' && export TREEHOUSE_DIR='*) : ;;
       'cd -- '*) [ ! -e "$dir/refuse-cd" ] ;;
       '. '*)
         cd "$(jq -r .cwd "$dir/terminal.json")"
@@ -1465,15 +1474,17 @@ SH
 }
 
 test_kept_hc_lease_after_failed_dispatch() {
-  local timing case_dir id out rc launch
+  local timing case_dir id receipt out rc launch
   launch="echo 'worker change' > README.md && git -c user.name=Worker -c user.email=worker@example.invalid commit -qam unpublished-worker"
-  for timing in before-launch after-launch; do
+  for timing in before-launch before-launch-unreadable after-launch; do
     id=hc-abort-$timing
     case_dir=$(make_home "$id" "$id")
+    receipt="$(home_of "$case_dir")/state/$id.treehouse-lease"
     add_item "$case_dir" "$id"
     make_kept_hc_fixture "$case_dir"
     case "$timing" in
       before-launch) touch "$case_dir/refuse-cd" ;;
+      before-launch-unreadable) touch "$case_dir/refuse-cd" "$case_dir/unreadable-after-remove" ;;
       after-launch) break_verb "$case_dir" start ;;
     esac
 
@@ -1484,11 +1495,17 @@ test_kept_hc_lease_after_failed_dispatch() {
     assert_absent "$(home_of "$case_dir")/state/$id.meta" "$timing: failed dispatch left a task record"
     assert_equals queued "$(row_state "$case_dir" "$id")" "$timing: failed dispatch moved the backlog item"
     assert_equals "" "$(git -C "$case_dir/wt" status --porcelain)" "$timing: fixture worktree must be clean"
-    if [ "$timing" = before-launch ]; then
+    if [ "$timing" != after-launch ]; then
       assert_contains "$out" 'could not be moved into its recorded worktree' "spawn did not reach the pre-launch refusal: $out"
       assert_absent "$case_dir/terminal.json" "pre-launch abort left the terminal open"
-      assert_absent "$case_dir/holder" "pre-launch abort did not return the lease"
       assert_absent "$case_dir/worker-head" "worker ran before launch"
+      if [ "$timing" = before-launch ]; then
+        assert_absent "$case_dir/holder" "pre-launch abort did not return the lease: $out"
+        assert_absent "$receipt" "pre-launch abort left a lease receipt after returning the slot"
+      else
+        assert_equals "$(home_of "$case_dir"):$id" "$(cat "$case_dir/holder")" "unreadable terminal state lost the lease"
+        assert_equals "$case_dir/wt" "$(cat "$receipt")" "unreadable terminal state lost the recovery receipt"
+      fi
     else
       assert_contains "$out" 'its record was removed' "spawn did not reach late backlog rollback: $out"
       assert_present "$case_dir/worker-head" "the terminal never ran the worker"
@@ -1496,11 +1513,12 @@ test_kept_hc_lease_after_failed_dispatch() {
         "failed dispatch discarded the worker's unpublished commit"
       assert_equals "$(cat "$case_dir/worker-head")" "$(git -C "$case_dir/wt" rev-parse HEAD)" \
         "the worker's commit is no longer checked out"
-      assert_equals "$id" "$(cat "$case_dir/holder")" "failed dispatch lost the worker's lease"
-      assert_contains "$out" "stays leased to $id" "failed dispatch did not point to the retained lease"
+      assert_equals "$(home_of "$case_dir"):$id" "$(cat "$case_dir/holder")" "failed dispatch lost the worker's lease"
+      assert_equals "$case_dir/wt" "$(cat "$receipt")" "failed dispatch lost the lease recovery receipt"
+      assert_contains "$out" "local copy $case_dir/wt by hand" "failed dispatch did not point to the retained worktree"
     fi
   done
-  pass "kept hc dispatch returns a clean lease before launch and preserves unpublished work and its lease after launch"
+  pass "kept hc dispatch returns a clean lease only on confirmed pre-launch close and preserves unpublished work after launch"
 }
 
 test_dispatch_reports_an_incomplete_record_rollback() {
