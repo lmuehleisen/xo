@@ -43,6 +43,8 @@ make_lease_case() {
   printf '%s' "$proj" > "$d/fg"
   : > "$d/treehouse-log"
   : > "$d/herdr-log"
+  : > "$d/prelaunch-cds"
+  : > "$d/pane-exports"
   cat > "$fb/treehouse" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -93,11 +95,17 @@ case "${1:-} ${2:-}" in
     exit 0 ;;
   'pane run' | 'pane send-text')
     payload=${4:-}
+    is_staged_launch=0
     case "$payload" in
-      ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;
+      ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; is_staged_launch=1; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;
     esac
     case "$payload" in
-      'cd -- '*) cd_cmd=${payload%%' && '*}; path=${cd_cmd#cd -- }; path=${path#\'}; path=${path%\'}
+      'cd -- '*)
+        cd_cmd=${payload%%' && '*}
+        if [ "$payload" = "$cd_cmd" ]; then
+          printf '%s\n' "$cd_cmd" >> "$D/prelaunch-cds"
+        fi
+        path=${cd_cmd#cd -- }; path=${path#\'}; path=${path%\'}
         printf '%s' "$path" > "$D/cwd"; printf '%s' "$path" > "$D/fg" ;;
       *'encode launch-brief'* | *'Firstmate operational input waiting: read'* | *'opencode --standalone'*)
         [ ! -f "$D/launch-send-fails" ] || exit 1
@@ -111,6 +119,8 @@ case "${1:-} ${2:-}" in
           echo ignored-worker-output > "$FM_FAKE_SLOT/worker.log"
         fi
         [ -f "$D/agent-never-live" ] || : > "$D/herdr-agent-live" ;;
+      'export '*)
+        [ "$is_staged_launch" = 0 ] && printf '%s\n' "$payload" >> "$D/pane-exports" ;;
     esac
     exit 0 ;;
   'agent get')
@@ -185,8 +195,22 @@ test_fresh_spawn_leases_and_moves_the_top_level_shell() {
     || fail "a restart would restore '$(cat "$dir/fake/restored-cwd")', not the task copy"
   [ "$(cat "$dir/fake/cwd")" = "$dir/slot" ] \
     || fail "the pane's restorable top-level cwd is '$(cat "$dir/fake/cwd")', not the task copy"
+  # The earlier lease entry also exports TREEHOUSE_DIR. Count only the
+  # standalone pre-launch cd so this checks that readiness needs no retry.
+  assert_equals "cd -- '$dir/slot'" "$(cat "$dir/fake/prelaunch-cds")" \
+    "an immediately ready pane should need one standalone pre-launch cd"
+  grep -Fqx -- "export FM_HOME='$dir/home'" "$dir/fake/pane-exports" \
+    || fail "the herdr pane did not receive an explicit FM_HOME export before launch: $(cat "$dir/fake/pane-exports")"
+  local pane_seen
+  pane_seen=$(env -i HOME="$dir/user-home" PATH="$dir/fakebin:$PATH" TERM=xterm \
+    FM_HOME="$TMP_ROOT/foreign-main-home" \
+    /bin/sh -c "$(cat "$dir/fake/pane-exports")
+printf '%s\n' \"\${FM_HOME-unset}\"") \
+    || fail "replaying herdr pane pre-launch exports failed"
+  assert_equals "$dir/home" "$pane_seen" \
+    "the herdr pane pre-launch exports must override an inherited foreign FM_HOME"
   assert_grep "worktree=$dir/slot" "$dir/home/state/$id.meta" "meta did not record the leased copy"
-  pass "a fresh herdr spawn leases the copy and moves the pane's top-level shell into it"
+  pass "a fresh herdr spawn leases the copy, exports FM_HOME into the pane, and moves the pane's top-level shell into it"
 }
 
 test_failed_lease_refuses_without_a_record() {

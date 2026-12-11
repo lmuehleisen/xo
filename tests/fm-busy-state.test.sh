@@ -57,7 +57,7 @@ test_apply_advances_seq_and_source() {
 }
 
 test_guarded_apply_preserves_newer_activity() {
-  local state gen out before
+  local state gen out before rc=0
   state=$(new_state_dir guarded-apply)
   gen=$("$EV" arm "$state" t1)
   "$EV" apply "$state" t1 unknown --gen "$gen" --source fm-spawn --event launch-unconfirmed --if-seq 1 \
@@ -68,7 +68,8 @@ test_guarded_apply_preserves_newer_activity() {
     || fail "native activity event failed"
   before=$(cat "$state/t1.busy-state")
   "$EV" apply "$state" t1 idle --gen "$gen" --source fm-spawn --event launch-failed --if-seq 1 \
-    || fail "advanced sequence guard should succeed without writing"
+    || rc=$?
+  [ "$rc" = 3 ] || fail "advanced sequence guard should exit 3 without writing, got $rc"
   [ "$(cat "$state/t1.busy-state")" = "$before" ] || fail "guarded apply overwrote newer activity or advanced its sequence"
   out=$(fm_busy_classify tmux w1 opencode t1 "$state")
   [ "$out" = 'busy opencode-plugin' ] || fail "native activity was not preserved: $out"
@@ -95,6 +96,28 @@ test_apply_current_gen_reset() {
   out=$(fm_busy_classify tmux w1 pi t1 "$state")
   [ "$out" = "unknown fm-recovery" ] || fail "expected 'unknown fm-recovery', got '$out'"
   pass "firstmate-owned interrupt and recovery events bind to the current gen"
+}
+
+test_apply_if_seq_never_overwrites_a_newer_event() {
+  local state gen before rc=0
+  state=$(new_state_dir apply-if-seq)
+  gen=$("$EV" arm "$state" t1)
+  # A reading taken at seq 1, then a hook event lands first (seq 2).
+  "$EV" apply "$state" t1 idle --gen "$gen" --source abacusai-hook --event stop \
+    || fail "apply idle failed"
+  before=$(cat "$state/t1.busy-state")
+  "$EV" apply "$state" t1 unknown --gen "$gen" --source abacusai-screen --event interrupt --if-seq 1 \
+    || rc=$?
+  [ "$rc" = 3 ] || fail "a moved record should refuse the conditional write with exit 3, got $rc"
+  [ "$(cat "$state/t1.busy-state")" = "$before" ] || fail "the refused conditional write changed the record"
+  "$EV" apply "$state" t1 unknown --gen "$gen" --source abacusai-screen --event interrupt --if-seq 2 \
+    || fail "a matching --if-seq should apply"
+  [ "$(fm_busy_record_read "$state" t1)" = 'unknown abacusai-screen interrupt 3' ] \
+    || fail "the matching conditional write did not land: $(fm_busy_record_read "$state" t1)"
+  rc=0
+  "$EV" apply "$state" t1 idle --gen "$gen" --source abacusai-screen --event interrupt --if-seq x >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || fail "a non-numeric --if-seq should be a usage error, got $rc"
+  pass "apply --if-seq writes only over the seq it read, checked under the writer lock"
 }
 
 test_apply_unarmed_refused() {
@@ -851,6 +874,7 @@ test_arm_seeds_busy_spawn
 test_apply_advances_seq_and_source
 test_guarded_apply_preserves_newer_activity
 test_apply_current_gen_reset
+test_apply_if_seq_never_overwrites_a_newer_event
 test_apply_unarmed_refused
 test_retire_serializes_and_rejects_stale_gen
 test_retire_missing_sidecar_is_idempotent

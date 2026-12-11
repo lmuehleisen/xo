@@ -88,6 +88,8 @@ for harness in pi pi-signed claude; do
     printf '%s\n' "$session" > "$home/state/.lock-session"
     command="exec env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CONFIG_DIR CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false claude --session-id '$session' --setting-sources project --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --plugin-dir '$home/calm' --debug-file '$home/debug.log'"
   else
+    # Start past Pi's first-run Radius splash so notices reach the visible TUI.
+    printf '%s\n' '{"radiusIntroShown":true}' > "$home/agent/settings.json"
     command="exec env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID PI_CODING_AGENT_DIR='$home/agent' $harness --offline --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-themes --session-dir '$home/sessions' -e '$TMP_ROOT/fixture.ts' -e '$ROOT/.pi/extensions/fm-branch-supervision.ts'"
   fi
   tmux -L "$SOCKET" new-session -d -s subject -x 220 -y 55 -c "$home/project" \

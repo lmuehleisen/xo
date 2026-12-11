@@ -303,6 +303,14 @@ The agy crewmate adapter was verified on 2026-09-10 with agy 1.2.0 on macOS on A
 The live guard uses throwaway workspaces on a private tmux socket and checks that the operator's global trusted-workspace list stays unchanged.
 agy updates itself, so re-run the live guard after any upgrade before trusting these facts.
 
+### Linux process ancestry
+
+Upstream observed the native executable as `antigravity` in agy 1.5.6 via mise on Linux x64 on 2026-11-12 and the sandbox-init process as `exe` in agy 1.5.25 on Linux x64 on 2026-12-08.
+Inside a command launched with `--sandbox --print`, running `bin/fm-harness.sh` reported `agy` with the CLI path in the init's argv[0] and no native agy parent visible in the namespace.
+When an agy parent is visible, the lock anchors on that process.
+Otherwise the sandboxed command can see only a namespace-local anchor, which is not a host process identity.
+Run `bin/fm-test-run.sh tests/fm-agy-harness.test.sh tests/fm-tmux-agent-liveness.test.sh` to exercise the portable process checks.
+
 ### Orca rendered agy busy reads
 
 Upstream compared the rendered frame and appended stream on macOS with Orca 1.4.286 and agy 1.5.22 on 2026-12-02.

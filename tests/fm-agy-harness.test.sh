@@ -213,11 +213,155 @@ test_agy_tmux_names_the_native_binary_an_agent() {
     || fail "session-lock liveness must accept the antigravity binary"
   ! fm_harness_process_matches antigravity-helper '' \
     || fail "session-lock liveness must reject antigravity fragments"
+  got=$(fm_agent_process_classify_name exe /home/u/.local/share/mise/installs/antigravity-cli/1.5.6/antigravity)
+  [ "$got" = agent ] || fail "agy's sandbox init must read as an agent, got '$got'"
+  got=$(fm_agent_process_classify_name exe)
+  [ "$got" = other ] || fail "a bare exe name with no argv[0] must not read as an agent, got '$got'"
+  got=$(fm_agent_process_classify_name exe /usr/lib/sandbox/exe)
+  [ "$got" = other ] || fail "an unrelated exe must not read as an agent, got '$got'"
+  got=$(fm_agent_process_classify_name '' /home/u/.local/share/mise/installs/antigravity-cli/1.5.6/antigravity)
+  [ "$got" = agent ] || fail "an argv[0]-only agy CLI path must read as an agent, got '$got'"
   got=$(fm_agent_process_classify_name magyk)
   [ "$got" = other ] || fail "tmux liveness must not read magyk as an agent, got '$got'"
+  got=$(fm_agent_process_classify_name antigravityd)
+  [ "$got" = other ] || fail "tmux liveness must not read antigravityd as an agent, got '$got'"
   got=$(fm_agent_process_classify_name bash)
   [ "$got" = shell ] || fail "tmux liveness must still read bash as a shell, got '$got'"
-  pass "bin/fm-agent-process-lib.sh: agy is an agent, fragments are not"
+  pass "bin/fm-agent-process-lib.sh: agy, antigravity, and agy's sandbox exe are agents, unrelated exe and fragments are not"
+}
+
+# The session lock walks the same ancestry with its own matcher, so a primary
+# running as the antigravity binary or its sandbox init must find its harness.
+test_agy_session_lock_ancestry_recognizes_antigravity() {
+  local bin=/home/u/.local/share/mise/installs/antigravity-cli/1.5.6/antigravity
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-session-lock-lib.sh"
+    fm_harness_process_matches agy agy \
+      || fail "session-lock ancestry must match comm=agy"
+    fm_harness_process_matches antigravity "$bin" \
+      || fail "session-lock ancestry must match comm=antigravity"
+    fm_harness_process_matches exe "$bin --sandbox-init" \
+      || fail "session-lock ancestry must match a sandbox init (comm=exe, argv0=.../antigravity)"
+    ! fm_harness_process_matches exe '/usr/lib/sandbox/exe --child' \
+      || fail "session-lock ancestry must not match an unrelated exe"
+    ! fm_harness_process_matches antigravityd 'antigravityd --serve' \
+      || fail "session-lock ancestry must not match antigravityd"
+    ! fm_harness_process_matches magyk 'magyk --serve' \
+      || fail "session-lock ancestry must not match magyk"
+    ! fm_harness_process_matches node '/usr/share/antigravity-cli/x/tool.js' \
+      || fail "session-lock ancestry must not claim any comm under an antigravity-cli directory"
+  ) || exit 1
+  pass "fm-session-lock-lib.sh: ancestry recognizes the agy CLI and its sandbox init, never an unrelated exe"
+}
+
+agy_spaced_install() {  # <case-dir>
+  local dir="$1/home/example user/.local/share/mise/installs/antigravity-cli/1.5.6"
+  mkdir -p "$dir"
+  if agy_procfs_argv0_readable; then
+    # Linux takes comm from the executable, not from argv[0].
+    cp "$(command -v bash)" "$dir/antigravity"
+    cp "$(command -v bash)" "$dir/exe"
+  else
+    # Use the original signed executable where a copy cannot run.
+    ln -s "$(command -v bash)" "$dir/antigravity"
+  fi
+  printf '%s\n' "$dir"
+}
+
+agy_procfs_argv0_readable() {
+  [ -r "${FM_PROC_ROOT_OVERRIDE:-/proc}/$$/cmdline" ]
+}
+
+agy_harness_under() {  # <argv0> <executable>
+  # shellcheck disable=SC2016 # The inner shell reads its own positional parameter.
+  ( exec -a "$1" "$2" -c '"$1"; :' _ "$HARNESS" )
+}
+
+test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init() {
+  local dir out
+  dir=$(agy_spaced_install "$TMP_ROOT/anc-antigravity-spaced")
+  out=$(agy_harness_under "$dir/antigravity" "$dir/antigravity")
+  [ "$out" = agy ] || fail "antigravity under a spaced install path was detected as '$out'"
+  if agy_procfs_argv0_readable; then
+    out=$(agy_harness_under "$dir/antigravity" "$dir/exe")
+    [ "$out" = agy ] || fail "sandbox init under a spaced install path was detected as '$out'"
+    out=$(agy_harness_under /usr/local/bin/agy "$dir/exe")
+    [ "$out" = agy ] || fail "sandbox init with the agy argv[0] was detected as '$out'"
+  fi
+  pass "fm-harness.sh: ancestry detects the native binary and its sandbox init under a spaced path"
+}
+
+# The session lock reads each live pid itself, so the agy CLI under an install
+# path with a space must still prove its identity from the structured argv[0].
+test_agy_session_lock_reads_argv0_under_a_spaced_path() {
+  local dir pid comm args exe exes=antigravity
+  # comm=antigravity matches by name alone; comm=exe needs the procfs argv[0].
+  if agy_procfs_argv0_readable; then exes="antigravity exe"; fi
+  dir=$(agy_spaced_install "$TMP_ROOT/lock-spaced")
+  for exe in $exes; do
+    ( exec -a "$dir/antigravity" "$dir/$exe" -c 'sleep 30; :' ) &
+    pid=$!
+    for _ in $(seq 1 100); do
+      comm=$(ps -o comm= -p "$pid" 2>/dev/null)
+      [ "${comm##*/}" = "$exe" ] && break
+      sleep 0.1
+    done
+    [ "${comm##*/}" = "$exe" ] || { kill "$pid" 2>/dev/null; fail "fixture did not reach comm=$exe"; }
+    args=$(ps -o args= -p "$pid" 2>/dev/null)
+    case "${args%% *}" in
+      */antigravity-cli/*) kill "$pid" 2>/dev/null; fail "fixture args no longer split before the CLI evidence: '$args'" ;;
+    esac
+    (
+      # shellcheck source=/dev/null
+      . "$ROOT/bin/fm-session-lock-lib.sh"
+      fm_harness_pid_alive "$pid"
+    ) || { kill "$pid" 2>/dev/null; fail "session lock must recognize comm=$exe under a spaced agy install path"; }
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+  done
+  pass "fm-session-lock-lib.sh: agy under a spaced install path is a live harness"
+}
+
+# The lock anchors on the pid the walk prints. The sandbox init's lifetime is
+# not observed live, so under a visible agy session the walk must print the
+# session, as it did before `exe` was recognized; with no agy parent the init
+# is the only harness there is. Real processes: the walk runs inside a shell
+# whose parent is the init.
+agy_lock_walk_under_init() {  # <install-dir> -> "init=<pid>" then the walked pids
+  # shellcheck disable=SC2016 # The child shells expand these at runtime.
+  local walk='. "$1"; fm_harness_ancestry_pids; :'
+  # shellcheck disable=SC2016
+  local init='echo "init=$$"; "$1" -c "$2" _ "$3"; :'
+  ( exec -a "$1/antigravity" "$1/exe" -c "$init" _ "$(command -v bash)" "$walk" "$ROOT/bin/fm-session-lock-lib.sh" )
+}
+
+test_agy_session_lock_anchors_on_the_session_above_a_sandbox_init() {
+  local dir out session init walked
+  if ! agy_procfs_argv0_readable; then
+    pass "fm-session-lock-lib.sh: sandbox-init lock anchor under a spaced install path skipped (no procfs argv[0] on this platform)"
+    return 0
+  fi
+  dir=$(agy_spaced_install "$TMP_ROOT/lock-anchor")
+
+  # shellcheck disable=SC2016 # The child shell expands these at runtime.
+  out=$("$dir/antigravity" -c 'echo "session=$$"; ( exec -a "$1/antigravity" "$1/exe" -c "$2" _ "$3" "$4" "$5" ); :' _ \
+    "$dir" 'echo "init=$$"; "$1" -c "$2" _ "$3"; :' "$(command -v bash)" \
+    '. "$1"; fm_harness_ancestry_pids; :' "$ROOT/bin/fm-session-lock-lib.sh")
+  session=$(printf '%s\n' "$out" | sed -n 's/^session=//p')
+  init=$(printf '%s\n' "$out" | sed -n 's/^init=//p')
+  walked=$(printf '%s\n' "$out" | grep -v '=' || true)
+  [ -n "$session" ] && [ -n "$init" ] && [ "$session" != "$init" ] \
+    || fail "fixture must run a sandbox init under a distinct antigravity session, got '$out'"
+  [ "$walked" = "$session" ] \
+    || fail "under a visible antigravity session the lock walk must print the session pid $session, not the sandbox init $init, got '$walked'"
+
+  out=$(agy_lock_walk_under_init "$dir")
+  init=$(printf '%s\n' "$out" | sed -n 's/^init=//p')
+  walked=$(printf '%s\n' "$out" | grep -v '=' || true)
+  [ -n "$init" ] && [ "$walked" = "$init" ] \
+    || fail "a sandbox init with no visible agy parent must itself be the lock anchor ($init), got '$walked'"
+  pass "fm-session-lock-lib.sh: the lock walk anchors on the agy session above a sandbox init, on the init when no agy parent is visible"
 }
 
 # Canned `pane process-info` bodies for the herdr fixtures. The shared
@@ -1610,6 +1754,10 @@ test_agy_classify_reports_unknown_when_the_marker_scrolls_out
 test_agy_busy_signatures_are_harness_scoped
 test_agy_busy_tail_needs_the_pinned_status_row
 test_agy_tmux_names_the_native_binary_an_agent
+test_agy_session_lock_ancestry_recognizes_antigravity
+test_agy_ancestry_detects_the_antigravity_binary_and_sandbox_init
+test_agy_session_lock_reads_argv0_under_a_spaced_path
+test_agy_session_lock_anchors_on_the_session_above_a_sandbox_init
 test_herdr_done_with_live_registry_stays_live
 test_herdr_registered_status_over_a_shell_only_pane_is_stale_not_live
 test_herdr_shell_first_with_live_registry_stays_live

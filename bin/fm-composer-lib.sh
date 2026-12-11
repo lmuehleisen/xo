@@ -268,7 +268,10 @@ fm_composer_normalize_trim_var() {  # <varname>
 # idle row, FM_COMPOSER_HINTED_IDLE_RE_DEFAULT). A caller that knows its target's
 # recorded harness sets it for its reads (bin/fm-send.sh, bin/fm-control.sh, the
 # watcher's and process-event re-rings); an unset or other value leaves every
-# read exactly as it was before kiro existed.
+# read exactly as it was before kiro existed. The same variable set to abacusai
+# turns on the abacusai-only rules: its titled top rule
+# (_fm_composer_abacusai_titled_rule_row) and its busy rows for a tmux submit
+# (fm_tmux_submit_busy_harness in bin/fm-tmux-lib.sh).
 fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
@@ -574,6 +577,7 @@ fm_composer_strip_ghost() {
 # devin: "esc twice to interrupt" and its "❭ Guide Devin while it works" working composer;
 # cortex: "(esc to interrupt)" on its spinner row and "Type to queue message..." in its working composer;
 # commandcode: "esc to interrupt" beside a bullet-framed elapsed cell.
+# abacusai: "(esc/ctrl+c to interrupt)" on its spinner row and "enter to queue · ctrl+x ctrl+s to steer" in its working composer.
 # kiro: "Kiro is working".
 # Claude's current spinner has a rotating glyph and word, but every active-turn
 # line has an ellipsis followed by a parenthesized elapsed duration. Keep this
@@ -616,6 +620,16 @@ FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT='esc (twice|again) to interrupt|^[[:space:]
 # composer reads `Type to queue message...`, with a `Type to queue next message`
 # footer. Independent delivery signals, never semantic worker-state evidence.
 FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue message\.\.\.|Type to queue next message'
+# Abacus AI CLI 2.10.23: the spinner row ends `(esc/ctrl+c to interrupt)` and
+# the working composer row reads `❯ enter to queue · ctrl+x ctrl+s to steer`
+# on tmux and `❯ enter to queue · ctrl+enter to steer` on Herdr, which offers
+# the ctrl+enter chord (docs/verification/abacusai.md). Each is anchored to
+# its own row, so echoed text quoting either string elsewhere does not match.
+# Independent delivery signals. bin/fm-abacusai-lib.sh's version-pinned
+# interrupt check reads these same two signals through fm_busy_lines_match.
+# They are not part of the harness-less union above: a tmux submit to an
+# abacusai pane names the harness instead (fm_tmux_submit_busy_harness).
+FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT='\(esc/ctrl\+c to interrupt\)[[:space:]]*$|^[[:space:]]*❯[[:space:]]+enter to queue · (ctrl\+x ctrl\+s|ctrl\+enter) to steer[[:space:]]*$'
 # Command Code 1.74.1 renders one status row while a turn runs, for example
 # ` ○ Contemplificating…  esc to interrupt • 2s • ↓ 41`: the `esc to interrupt`
 # token and the bullet-framed elapsed cell are independent delivery signals, and
@@ -694,6 +708,7 @@ fm_busy_lines_match() {  # [harness]
       claude) regex=$FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT ;;
       devin) regex=$FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT ;;
       cortex) regex=$FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT ;;
+      abacusai) regex=$FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT ;;
       hermes) regex='^[[:space:]]*─.*·[[:space:]]*[0-9]+([.][0-9]+)?s[[:space:]]*│|^[[:space:]]*([a-z0-9][a-z0-9_-]*[[:space:]]+)?❯[[:space:]]+Ctrl[+]C to interrupt…' ;;
       commandcode) regex=$FM_DELIVERY_COMMANDCODE_BUSY_REGEX_DEFAULT ;;
       codex) regex=$FM_DELIVERY_CODEX_BUSY_REGEX_DEFAULT ;;
@@ -1148,16 +1163,30 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
   return 1
 }
 
-# _fm_composer_titled_rule_row: Claude Code's composer top rule for a named
+# An Abacus AI status line can open a cursorless composer pair only in
+# Abacus scope and with the verified model-and-cwd title. The scan below
+# checks its column width against the closing rule.
+_fm_composer_abacusai_titled_rule_row() {  # <trimmed-row>
+  local row=$1 title
+  [ "${FM_COMPOSER_HARNESS:-}" = abacusai ] || return 1
+  case "$row" in
+    ────────*) ;;
+    *) return 1 ;;
+  esac
+  title=${row##*─}
+  case "$title" in
+    ' '[!' ']*' • '[!' ']*) [ "${title#*•}" = "${title##*•}" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# _fm_composer_titled_pi_rule_row: Claude Code's composer top rule for a named
 # session, which carries the name near its right end: `──── name ─`. Claude
 # gives the name the whole width before truncating it with `…`, so the leading
 # run shrinks to any length and disappears for a long name, leaving
-# ` long-name-trunc… ─` with a single pad column. The shape is therefore the
-# single-dash tail after one space, a name with no rule or border glyph and no
-# prompt glyph, and either a leading `─` run or exactly that one pad column.
-# The scan lets this row OPEN a pair but never close one; Claude's bottom rule
-# is always plain.
-_fm_composer_titled_rule_row() {  # <trimmed-row> <indent>
+# ` long-name-trunc… ─` with a single pad column. The scan lets this row OPEN a
+# pair but never close one; Claude's bottom rule is always plain.
+_fm_composer_titled_pi_rule_row() {  # <trimmed-row> <indent>
   local row=$1 indent=$2 body lead title glyph
   case "$row" in *?' ─') ;; *) return 1 ;; esac
   body=${row% ─}
@@ -1177,9 +1206,9 @@ _fm_composer_titled_rule_row() {  # <trimmed-row> <indent>
 
 # Muse Code's composer top rule carries this voice-input label at its LEFT end,
 # `── Voice input (⌥ + v to start) ───…`, over a `❯` row and a plain closing
-# rule with the model/effort/cwd footer below. Only this
-# exact label opens a pair: a changed label leaves the closing rule unmatched,
-# and the verdict stays a refusal.
+# rule with the model/effort/cwd footer below. Only this exact label opens a
+# pair: a changed label leaves the closing rule unmatched, and the verdict
+# stays a refusal.
 FM_COMPOSER_MUSE_VOICE_LABEL='Voice input (⌥ + v to start)'
 
 # _fm_composer_muse_voice_rule_row: 0 when the trimmed row is Muse's labelled
@@ -1309,14 +1338,18 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
       pi_lines=0
       pi_glyph_row=-1
       pi_glyph=''
-    elif _fm_composer_titled_rule_row "$trimmed" "$indent" \
-       || _fm_composer_muse_voice_rule_row "$trimmed"; then
+    elif _fm_composer_titled_pi_rule_row "$trimmed" "$indent" \
+       || _fm_composer_muse_voice_rule_row "$trimmed" \
+       || _fm_composer_abacusai_titled_rule_row "$trimmed"; then
       # Prove the named rule's width against its closing rule. The truncation
       # ellipsis is one column; other non-ASCII titles remain unproved rather
       # than guessing their terminal width. Retain the one-column title pad.
       # Muse's `⌥` is blanked only inside its exact label.
       pi_title_spaces="$indent${trimmed//─/ }"
       pi_title_spaces=${pi_title_spaces/"$FM_COMPOSER_MUSE_VOICE_LABEL"/${FM_COMPOSER_MUSE_VOICE_LABEL//⌥/ }}
+      if _fm_composer_abacusai_titled_rule_row "$trimmed"; then
+        pi_title_spaces=${pi_title_spaces/ • / . }
+      fi
       pi_title_spaces=${pi_title_spaces//…/ }
       pi_title_spaces=$(printf '%s' "$pi_title_spaces" | LC_ALL=C sed 's/[!-~]/ /g')
       pi_title_contiguous=1
