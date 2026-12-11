@@ -337,9 +337,10 @@ test_raw_fast_path_skips_jq_without_changing_decisions() {
 # Build a single-line payload of exactly <bytes> bytes from ASCII prefix and
 # suffix around stem-free padding, so the raw-scan size bound is tested exactly.
 sized_payload() {  # <bytes> <prefix> <suffix>
-  local pad=$(( $1 - ${#2} - ${#3} )) fill
-  printf -v fill '%*s' "$pad" ''
-  printf '%s%s%s' "$2" "${fill// /x}" "$3"
+  local pad=$(( $1 - ${#2} - ${#3} ))
+  printf '%s' "$2"
+  printf '%*s' "$pad" '' | LC_ALL=C tr ' ' x
+  printf '%s' "$3"
 }
 
 test_raw_fast_path_size_bound() {
