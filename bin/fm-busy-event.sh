@@ -14,9 +14,12 @@
 #       the old gen are rejected as stale from then on.
 #
 #   apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen)
-#         --source S --event E [--if-seq N] [--turn-ended]
+#         --source S --event E [--turn-ended] [--if-seq N]
 #       Append one lifecycle event: validate the gen against the armed
 #       sidecar, advance seq under the lock, atomically replace the record.
+#       --if-seq applies the event only while the record still carries seq N
+#       for this gen, checked under the same lock, so a reading taken before
+#       a newer event never overwrites it; a moved record exits 3, unwritten.
 #       A non-busy event also clears active stream evidence and closes any
 #       request ordering record, so a settled or unknown worker never leaves
 #       an observation standing.
@@ -29,8 +32,6 @@
 #       Claude fm-send --key Escape path (fm-interrupt) and firstmate recovery
 #       paths (fm-recovery) may pass --current-gen to bind to the incarnation
 #       armed right now.
-#       --if-seq applies only when the current record still has that sequence;
-#       a mismatch is a successful no-op, checked under the same writer lock.
 #
 #   progress <state-dir> <id> --gen G
 #       Refresh state/<id>.progress for observed native-harness activity under
@@ -51,16 +52,17 @@
 #       request. Close removes active evidence before persisting closed
 #       ordering, so a persistence failure cannot leave observation active.
 #
-# Exit codes: 0 applied or sequence-guard no-op; 1 refused (stale gen, unarmed task, lock timeout,
-# invalid input); 2 usage. Adapter hook command lines append `|| true` so a
-# refusal never breaks the harness's own lifecycle.
+# Exit codes: 0 applied; 1 refused (stale gen, unarmed task, lock timeout,
+# invalid input); 2 usage; 3 not applied because --if-seq no longer matched.
+# Adapter hook command lines append `|| true` so a refusal never breaks the
+# harness's own lifecycle.
 set -u
 
 usage() {
   cat >&2 <<'EOF'
 usage:
   fm-busy-event.sh arm <state-dir> <id> [--state busy|idle|unknown] [--source S] [--event E]
-  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--if-seq N] [--turn-ended]
+  fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended] [--if-seq N]
   fm-busy-event.sh progress <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
@@ -92,9 +94,9 @@ USE_CURRENT_GEN=0
 TURN_ENDED=0
 SOURCE=
 EVENT=
-EXPECTED_SEQ=
 STREAM_OP=
 REQUEST=
+IF_SEQ=
 if [ "$CMD" = apply ]; then
   NEW_STATE=${1:-}
   case "$NEW_STATE" in busy|idle|unknown) shift ;; *) usage ;; esac
@@ -113,14 +115,14 @@ while [ $# -gt 0 ]; do
     --current-gen) USE_CURRENT_GEN=1; shift ;;
     --source) SOURCE=${2:-}; shift 2 || usage ;;
     --event) EVENT=${2:-}; shift 2 || usage ;;
-    --if-seq)
-      [ "$CMD" = apply ] || usage
-      EXPECTED_SEQ=${2:-}
-      case "$EXPECTED_SEQ" in ''|*[!0-9]*) usage ;; esac
-      shift 2 || usage
-      ;;
     --turn-ended) [ "$CMD" = apply ] || usage; TURN_ENDED=1; shift ;;
     --request) REQUEST=${2:-}; shift 2 || usage ;;
+    --if-seq)
+      [ "$CMD" = apply ] || usage
+      IF_SEQ=${2:-}
+      case "$IF_SEQ" in ''|*[!0-9]*) usage ;; esac
+      shift 2
+      ;;
     *) usage ;;
   esac
 done
@@ -360,10 +362,10 @@ if [ -f "$REC" ]; then
       ;;
   esac
 fi
-if [ -n "$EXPECTED_SEQ" ] && [ "$OLD_SEQ" != "$EXPECTED_SEQ" ]; then
+if [ -n "$IF_SEQ" ] && [ "$OLD_SEQ" != "$IF_SEQ" ]; then
   lock_release
   umask "$old_umask"
-  exit 0
+  exit 3
 fi
 write_record "$GEN" $((OLD_SEQ + 1)) || {
   lock_release

@@ -355,6 +355,129 @@ test_ring_skips_dead_agent() {
   pass "inbox: the ring skips dead or missing endpoints and still rings live or unclassifiable endpoints"
 }
 
+# A fake tmux whose pane is a Claude-style composer that keeps its content in
+# FM_FAKE_COMPOSER: literal input appends to it, capture renders it wrapped
+# between rules, and Enter submits it (logged as SUBMIT) unless
+# FM_FAKE_DROP_ENTERS still holds a count of Enters to swallow.
+make_composer_stub() {  # <dir>
+  mkdir -p "$1/fakebin"
+  cat > "$1/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  send-keys)
+    shift
+    literal=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) shift 2 ;;
+        -l) literal=1; shift ;;
+        *) break ;;
+      esac
+    done
+    if [ "$literal" = 1 ]; then
+      printf '%s' "$1" >> "$FM_FAKE_COMPOSER"
+    elif [ "${1:-}" = Enter ]; then
+      drops=$(cat "$FM_FAKE_DROP_ENTERS" 2>/dev/null || echo 0)
+      if [ "$drops" -gt 0 ]; then
+        echo $((drops - 1)) > "$FM_FAKE_DROP_ENTERS"
+      elif [ -s "$FM_FAKE_COMPOSER" ]; then
+        printf 'SUBMIT: %s\n' "$(cat "$FM_FAKE_COMPOSER")" >> "$FM_SEND_LOG"
+        : > "$FM_FAKE_COMPOSER"
+      fi
+    fi
+    exit 0 ;;
+  display-message)
+    case "$*" in *cursor_y*) printf '%s\n' "${FM_FAKE_TRANSCRIPT:-● done}" | awk 'END { print NR + 1 }'; exit 0 ;; esac
+    printf 'fakepane\n'; exit 0 ;;
+  capture-pane)
+    rule=$(printf '─%.0s' $(seq 64))
+    printf '%s\n%s\n' "${FM_FAKE_TRANSCRIPT:-● done}" "$rule"
+    if [ -s "$FM_FAKE_COMPOSER" ]; then
+      fold -w 60 "$FM_FAKE_COMPOSER" | awk 'NR == 1 { print "❯ " $0; next } { print "  " $0 }'
+    else
+      printf '❯ \n'
+    fi
+    printf '%s\n  ? for shortcuts\n' "$rule"
+    exit 0 ;;
+  list-windows) printf 'fm-t1\n'; exit 0 ;;
+esac
+exit 0
+SH
+  chmod +x "$1/fakebin/tmux"
+}
+
+# The stuck-doorbell submit defers only when the native verdict is busy and the
+# recorded task's shared classifier does not overrule it. Neither a stale native
+# `busy` (a Herdr `working` left over a Claude pane whose hooks report idle) nor
+# a stale recorded `busy` (an interrupted turn that fired no Stop hook) may keep
+# skipping our own doorbell in an idle worker's composer.
+test_ring_stuck_doorbell_needs_native_and_recorded_busy() {
+  local dir state rec doorbell log composer gen rc native
+  dir="$TMP_ROOT/ring-stuck-busy"
+  state="$dir/state"
+  mkdir -p "$state"
+  make_composer_stub "$dir"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  doorbell=$(inbox_lib "$state" fm_task_inbox_doorbell_line "$rec")
+  log="$dir/send.log"; composer="$dir/composer"
+  # Ring with the backend's native read pinned to <verdict>.
+  ring_native() {  # <verdict>
+    : > "${rec%/*}/.stranded"
+    PATH="$dir/fakebin:$PATH" FM_SEND_LOG="$log" FM_FAKE_COMPOSER="$composer" \
+      FM_FAKE_DROP_ENTERS="$dir/drops" FM_STATE_OVERRIDE="$state" \
+      FM_FAKE_NATIVE="$1" bash -c '
+        . "$1"
+        fm_backend_busy_state() { printf "%s" "$FM_FAKE_NATIVE"; }
+        fm_task_inbox_ring tmux sess:fm-t1 "$2" fm-t1
+      ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$rec"
+  }
+
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 1 ] || fail "with no task metadata the native busy verdict should still skip, got rc $rc"
+  [ ! -s "$log" ] || fail "a native-busy pane without metadata was submitted to:"$'\n'"$(cat "$log")"
+
+  printf 'harness=claude\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" t1) || fail "busy arm failed"
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop \
+    || fail "busy apply idle failed"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 5 ] || fail "an idle recorded worker should get its stuck doorbell submitted despite native busy, got rc $rc"
+  [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+    || fail "the stuck doorbell should be submitted once:"$'\n'"$(cat "$log")"
+
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit \
+    || fail "busy apply busy failed"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 1 ] || fail "a recorded busy worker should keep its stuck doorbell pending, got rc $rc"
+  [ ! -s "$log" ] || fail "a recorded busy worker was submitted to:"$'\n'"$(cat "$log")"
+  [ "$(cat "$composer")" = "$doorbell" ] || fail "the pending doorbell was changed: $(cat "$composer")"
+
+  for native in idle unknown; do
+    : > "$log"; printf '%s' "$doorbell" > "$composer"
+    rc=0; ring_native "$native" || rc=$?
+    [ "$rc" = 5 ] || fail "a stale recorded busy should not block the stuck doorbell on a native-$native pane, got rc $rc"
+    [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+      || fail "the stuck doorbell should be submitted once on a native-$native pane:"$'\n'"$(cat "$log")"
+  done
+
+  printf 'harness=pi\nbackend=tmux\nwindow=sess:fm-t1\n' > "$state/t1.meta"
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" t1 >/dev/null || fail "busy re-arm failed"
+  : > "$log"; printf '%s' "$doorbell" > "$composer"
+  rc=0; ring_native busy || rc=$?
+  [ "$rc" = 1 ] || fail "a launching worker should keep its stuck doorbell pending, got rc $rc"
+  rc=0
+  FM_FAKE_TRANSCRIPT=$'Error: No API key found for example-oauth.\n\nUse /login to log into a provider via OAuth or API key.' \
+    ring_native busy || rc=$?
+  [ "$rc" = 5 ] || fail "a launch seed whose prompt was rejected should not block the stuck doorbell, got rc $rc"
+  [ "$(cat "$log")" = "SUBMIT: $doorbell" ] \
+    || fail "the rejected launch's stuck doorbell should be submitted once:"$'\n'"$(cat "$log")"
+  pass "inbox: the stuck-doorbell submit defers only to a native busy the recorded verdict does not overrule"
+}
+
 test_idempotent_write_dedups_exact_body() {
   local state r1 r2 r3 r4 count text
   state="$TMP_ROOT/idem/state"; mkdir -p "$state"
@@ -1581,6 +1704,7 @@ test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent
 test_ring_submits_stranded_doorbell_with_enter_alone
 test_ring_protects_foreign_pending_text
+test_ring_stuck_doorbell_needs_native_and_recorded_busy
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_prefilters_history
 test_idempotent_write_prefilter_preserves_exact_bodies

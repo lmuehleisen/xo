@@ -10,6 +10,8 @@
 # Fork-only rows carry forward existing fork timing hints.
 path	duration_ms
 tests/fm-afk-claude-long-digest-live-e2e.test.sh	83
+tests/fm-abacusai-harness.test.sh	15000
+tests/fm-abacusai-signals-live-e2e.test.sh	345
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-delivery-proof.test.sh	33862
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -27,6 +29,7 @@ tests/fm-agy-primary-live-e2e.test.sh	142
 tests/fm-agy-primary.test.sh	92180
 tests/fm-agy-signals-live-e2e.test.sh	107
 tests/fm-arm-pretool-check.test.sh	31116
+tests/fm-ask-freshness.test.sh	1000
 tests/fm-ask-user-authority.test.sh	252
 tests/fm-assertions.test.sh	157
 tests/fm-backend-autodetect-smoke.test.sh	5866

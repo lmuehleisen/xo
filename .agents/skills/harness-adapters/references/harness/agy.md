@@ -10,7 +10,7 @@ agy updates itself often and without asking, so treat every version-scoped fact 
 
 | Fact | Value |
 |---|---|
-| Binary | Absolute `agy` from `PATH`, resolved once and refused if absent. A single self-updating Go binary; the installed path is the real executable, not a launcher. The live process name is `agy` or `antigravity`. |
+| Binary | Absolute `agy` from `PATH`, resolved once and refused if absent. A single self-updating Go binary; the installed path is the real executable, not a launcher. The live process name is `agy` or `antigravity` (agy 1.5.6 started through a mise install's real file name on Linux, and agy 1.5.20 from Homebrew on macOS). |
 | Launch | Native Auto uses `--prompt-interactive` for a synthetic readiness turn, then verifies activation before delivering the task brief; manual launches retain `-i`; headless `-p` is never a worker route. |
 | Directory grants | `--add-dir`, repeatable and mandatory - see "Worker directory grants". |
 | Approvals | New Auto workers use verified native Auto plus deterministic task constraints. Manual retains native review. See "Approvals" below. |
@@ -33,6 +33,13 @@ agy updates itself often and without asking, so treat every version-scoped fact 
 agy shares the `~/.gemini` configuration root with Google's separate `gemini` adapter and is a different tool with a different launch, approval model, and hook story.
 Detection keeps them apart on their own markers: agy publishes `JETSKI_APP_DATA_DIR=antigravity-cli` and no `GEMINI_CLI`, and the value is the CLI's exact app-data directory, which the Antigravity IDE does not share (the IDE keeps state under `~/.gemini/antigravity`).
 `JETSKI_APP_DATA_DIR` is tested before the `CLAUDECODE` line because whether agy scrubs an inherited Claude marker was NOT verified; ordering it first is correct either way, and the launch clears the foreign markers as defense in depth.
+
+## Process detection
+
+Harness ancestry matches the anchored process names `agy` and `antigravity`, never `*agy*` or `*antigravity*`.
+The process name `exe` (agy's Linux command-sandbox init) counts as agy only when argv[0] has the basename `agy` or sits under a path component named exactly `antigravity-cli`; `../../../../../bin/fm-agy-process-lib.sh` owns that rule for detection, the session lock, and liveness.
+No live-TUI environment marker is promoted: `AGENT=1` observed on one is an inherited launcher value, not an agy identity, and agy does not clear an inherited `CLAUDECODE`, but a structural agy ancestor outranks that retained marker.
+agy is included in the session-lock name vocabulary in `../../../../../bin/fm-session-lock-lib.sh`, allowing an agy session to hold a home session lock.
 
 ## Worker directory grants
 

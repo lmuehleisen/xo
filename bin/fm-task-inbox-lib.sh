@@ -98,8 +98,9 @@
 #
 # fm_task_inbox_ring requires bin/fm-backend.sh's dispatch and, for its
 # stranded-doorbell identity check, bin/fm-composer-lib.sh (both sourced below);
-# the other helpers are dependency-light. Sourced by bin/fm-send.sh, bin/fm-watch.sh,
-# and tests. No side effects on source beyond its sourced libraries.
+# its not-truly-busy check uses bin/fm-busy-lib.sh's classifier, sourced on
+# first use. The other helpers are dependency-light. Sourced by bin/fm-send.sh,
+# bin/fm-watch.sh, and tests. No side effects on source beyond its sourced libraries.
 #
 # Tunables (env):
 #   FM_TASK_INBOX_GRACE_SECS   default 90; delivery-attempt grace and spacing
@@ -537,7 +538,8 @@ _fm_task_inbox_submit_stranded() {  # <backend> <target> <record-path> [expected
 # The one exception is a doorbell this inbox stranded: the typing ring that
 # could not prove its Enter landed leaves .stranded behind, and a later ring
 # presses Enter only while that marker exists AND the composer holds exactly
-# this doorbell, and never into an agent its backend reports busy. Without all
+# this doorbell, and never into an agent fm_task_inbox_ring_busy identifies as
+# busy. Without all
 # three, a pending composer defers as before, so the doorbell never blocks its
 # own retries and a person's draft is never sent.
 # `pending-unproven` and `unknown` still ring - the worst outcome is a garbled
@@ -561,7 +563,7 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   case "$cstate" in
     pending)
       if [ -e "$stranded" ] \
-        && [ "$(fm_backend_busy_state "$backend" "$target" 2>/dev/null)" != busy ] \
+        && ! fm_task_inbox_ring_busy "$backend" "$target" "$rec" "$label" \
         && fm_task_inbox_composer_holds_doorbell "$backend" "$target" "$rec" "$label"; then
         _fm_task_inbox_submit_stranded "$backend" "$target" "$rec" "$label"
         return
@@ -587,6 +589,28 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
     empty) rm -f "$stranded" 2>/dev/null || true ;;
   esac
   return 0
+}
+
+# Whether the ring's target is busy: the backend's native verdict is busy and,
+# when the record's task has metadata, fm-busy-lib.sh's classifier agrees. A
+# native read that is not busy never defers, so a stale recorded busy cannot
+# strand our doorbell. A native busy alone does not defer either when the
+# shared classifier overrules it. Without metadata the native verdict stands.
+fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
+  local dir=${3%/*} state task harness tail40
+  [ "$(fm_backend_busy_state "$1" "$2" 2>/dev/null)" = busy ] || return 1
+  dir=${dir%/handled}
+  task=${dir##*/}
+  task=${task%.inbox}
+  state=${dir%/*}
+  [ -n "$task" ] && [ -f "$state/$task.meta" ] || return 0
+  if ! declare -F fm_busy_is_busy >/dev/null; then
+    # shellcheck source=/dev/null
+    . "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh" || return 0
+  fi
+  harness=$(fm_meta_get "$state/$task.meta" harness)
+  tail40=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail40=
+  fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
 }
 
 fm_task_inbox_is_fire_and_forget() {  # <record-path>

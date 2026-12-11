@@ -49,6 +49,14 @@
 #   cortex-hook      Cortex Code per-task plugin hooks (UserPromptSubmit opens;
 #                    Stop, which also fires on an Escape interrupt, and
 #                    SessionEnd close)
+#   abacusai-hook    Abacus AI CLI per-task --settings hooks (UserPromptSubmit
+#                    and PostToolUse open; Stop, StopFailure, and SessionEnd
+#                    close). An
+#                    interrupt fires no hook, so after its own interrupt
+#                    fm-control writes:
+#   abacusai-screen  the idle close read from the version-pinned interrupt
+#                    screen check in bin/fm-abacusai-lib.sh, or unknown when
+#                    that check cannot prove the turn ended
 #   kiro-hook        Kiro V2 agent-config hooks (userPromptSubmit opens; stop
 #                    closes) - kiro's only recorded state source; its per-turn
 #                    stop hook also keeps the turn-ended notification touch
@@ -353,6 +361,7 @@ fm_busy_sources_for_harness() {  # <harness>
     agy) adapter=agy-hook ;;
     devin) adapter=devin-hook ;;
     cortex) adapter=cortex-hook ;;
+    abacusai) adapter='abacusai-hook abacusai-screen' ;;
     hermes) adapter=hermes-hook ;;
     commandcode) adapter=commandcode-mod ;;
     polytoken) adapter=polytoken-hook ;;
