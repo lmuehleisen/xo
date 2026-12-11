@@ -43,6 +43,7 @@ make_lease_case() {
   printf '%s' "$proj" > "$d/fg"
   : > "$d/treehouse-log"
   : > "$d/herdr-log"
+  : > "$d/prelaunch-cds"
   : > "$d/pane-exports"
   cat > "$fb/treehouse" <<'SH'
 #!/usr/bin/env bash
@@ -99,7 +100,12 @@ case "${1:-} ${2:-}" in
       ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; is_staged_launch=1; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;
     esac
     case "$payload" in
-      'cd -- '*) cd_cmd=${payload%%' && '*}; path=${cd_cmd#cd -- }; path=${path#\'}; path=${path%\'}
+      'cd -- '*)
+        cd_cmd=${payload%%' && '*}
+        if [ "$payload" = "$cd_cmd" ]; then
+          printf '%s\n' "$cd_cmd" >> "$D/prelaunch-cds"
+        fi
+        path=${cd_cmd#cd -- }; path=${path#\'}; path=${path%\'}
         printf '%s' "$path" > "$D/cwd"; printf '%s' "$path" > "$D/fg" ;;
       *'encode launch-brief'* | *'Firstmate operational input waiting: read'* | *'opencode --standalone'*)
         [ ! -f "$D/launch-send-fails" ] || exit 1
@@ -113,7 +119,6 @@ case "${1:-} ${2:-}" in
           echo ignored-worker-output > "$FM_FAKE_SLOT/worker.log"
         fi
         [ -f "$D/agent-never-live" ] || : > "$D/herdr-agent-live" ;;
-        : > "$D/herdr-agent-live" ;;
       'export '*)
         [ "$is_staged_launch" = 0 ] && printf '%s\n' "$payload" >> "$D/pane-exports" ;;
     esac
@@ -190,7 +195,10 @@ test_fresh_spawn_leases_and_moves_the_top_level_shell() {
     || fail "a restart would restore '$(cat "$dir/fake/restored-cwd")', not the task copy"
   [ "$(cat "$dir/fake/cwd")" = "$dir/slot" ] \
     || fail "the pane's restorable top-level cwd is '$(cat "$dir/fake/cwd")', not the task copy"
-  [ "$(cat "$dir/fake/cd-sends")" = 1 ] || fail "an immediately ready pane received a redundant cd"
+  # The earlier lease entry also exports TREEHOUSE_DIR. Count only the
+  # standalone pre-launch cd so this checks that readiness needs no retry.
+  assert_equals "cd -- '$dir/slot'" "$(cat "$dir/fake/prelaunch-cds")" \
+    "an immediately ready pane should need one standalone pre-launch cd"
   grep -Fqx -- "export FM_HOME='$dir/home'" "$dir/fake/pane-exports" \
     || fail "the herdr pane did not receive an explicit FM_HOME export before launch: $(cat "$dir/fake/pane-exports")"
   local pane_seen

@@ -3952,7 +3952,7 @@ test_rex_claude_relaunch_resumes_the_recorded_conversation() {
   out=$(run_rex_spawn "$dir" rx1 --relaunch --harness claude) || rc=$?
   expect_code 0 "$rc" "a Rex claude relaunch should succeed"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log")"
   launched=$(cat "$dir/rex/fake/launched")
-  assert_contains "$launched" "claude --resume '$REX_CLAUDE_SESSION' --dangerously-skip-permissions" \
+  assert_contains "$launched" "claude --resume '$REX_CLAUDE_SESSION' --permission-mode auto" \
     "a claude worker whose conversation is on disk must reopen it, keeping the rest of the launch line"
   assert_contains "$launched" "--settings" "the resumed launch must keep its full flag set"
   [ "$(meta_field "$dir" rx1 claude_session_id)" = "$REX_CLAUDE_LIVE_SESSION" ] \
@@ -3982,7 +3982,7 @@ test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session() {
   out=$(run_rex_spawn "$dir" rx2 --relaunch --harness claude) || rc=$?
   expect_code 0 "$rc" "a pi to claude Rex relaunch should succeed"$'\n'"$out"$'\n'"$(cat "$dir/rex/fake/log")"
   launched=$(cat "$dir/rex/fake/launched")
-  assert_contains "$launched" "claude --dangerously-skip-permissions" "the replacement claude must launch"
+  assert_contains "$launched" "claude --permission-mode auto" "the replacement claude must launch with reviewed permissions"
   assert_not_contains "$launched" "--resume" \
     "a claude session id left from before the pi work must not be reopened"
   pass "fm-spawn --relaunch: a pi to claude Rex relaunch starts a fresh claude session"
@@ -4009,7 +4009,7 @@ test_rex_claude_resume_is_off_unless_the_home_opts_in() {
     expect_code 0 "$rc" "a Rex claude relaunch should succeed with the key $key"$'\n'"$out"
     assert_not_contains "$out" "rex-claude-resume" "with the key $key the opt-in read must print nothing"
     launched=$(cat "$dir/rex/fake/launched")
-    assert_contains "$launched" "claude --dangerously-skip-permissions" "the replacement claude must launch"
+    assert_contains "$launched" "claude --permission-mode auto" "the replacement claude must launch with reviewed permissions"
     assert_not_contains "$launched" "--resume" "with the key $key a recorded conversation must not be reopened"
     [ -z "$(meta_field "$dir" "rx4$key" claude_session_id)" ] \
       || fail "with the key $key no session id may be recorded, got '$(meta_field "$dir" "rx4$key" claude_session_id)'"
