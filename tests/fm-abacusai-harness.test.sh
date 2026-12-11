@@ -329,12 +329,28 @@ cat > "$fakebin/tmux" <<'SH'
 d=$FM_FAKE_ABACUS_DIR
 case "$*" in
   # <case>/dead models the agent gone back to its shell, as a relaunch needs.
-  *'#{pane_current_command}'*) if [ -f "$d/dead" ]; then printf 'zsh\n'; exit 0; fi ;;
+  *'#{pane_current_command}'*)
+    if [ -f "$d/dead" ]; then printf 'zsh\n'; exit 0; fi
+    if [ -f "$d/launched" ]; then printf 'abacusai\n'; exit 0; fi
+    ;;
 esac
 case "${1:-}" in
-  send-keys) : > "$d/launched"; rm -f "$d/dead" ;;
+  send-keys)
+    case "${!#}" in
+      ". '"*"'") : > "$d/launch-requested" ;;
+      Enter)
+        [ -z "${FM_FAKE_ENTER_LOG:-}" ] || printf 'Enter\n' >> "$FM_FAKE_ENTER_LOG"
+        if [ -f "$d/launch-requested" ]; then
+          : > "$d/launched"
+          rm -f "$d/launch-requested" "$d/dead"
+        fi
+        ;;
+    esac
+    ;;
   capture-pane)
-    if [ -f "$d/launched" ]; then
+    if [ -f "$d/dead" ]; then
+      printf '%s\n' 'fixture% '
+    elif [ -f "$d/launched" ]; then
       if [ -f "$d/submit" ] && [ -f "$d/settings" ] && [ ! -f "$d/submitted" ]; then
         : > "$d/submitted"
         bash -c "$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$(cat "$d/settings")")" </dev/null
@@ -497,8 +513,10 @@ if out=$(abacusai_spawn ab-trust "$trust" 0 --model "$MODEL" 2>&1); then
 fi
 assert_contains "$out" 'workspace-trust dialog' "wrong trust refusal: $out"
 assert_present "$case_dir/ab-trust.pane/killed" 'trust-parked worker left running'
+assert_present "$case_dir/ab-ok.pane/enters" 'the successful launch sent no Enter'
+assert_present "$case_dir/ab-trust.pane/enters" 'the trust-dialog launch sent no Enter'
 [ "$(grep -c . "$case_dir/ab-trust.pane/enters")" = "$(grep -c . "$case_dir/ab-ok.pane/enters")" ] \
-  || fail 'a key beyond the launch line reached the trust dialog'
+  || fail 'an extra Enter reached the trust dialog'
 pass "the workspace-trust dialog fails the launch, is never answered, and closes the pane"
 
 if out=$(fm_test_run_spawn "$home" "$case_dir/wt-ab-ok" "$fakebin" ab-sm "$case_dir/project-ab-ok" --secondmate --harness abacusai 2>&1)

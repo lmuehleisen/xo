@@ -9686,7 +9686,8 @@ else
     # keep an errexit pane shell open in both cases.
     LAUNCH_TYPED="if [ -e $(shell_quote "$LAUNCH_FILE") ]; then $LAUNCH_TYPED || true; else echo 'error: private launch file was already removed; refusing worker launch' >&2; fi"
   fi
-  if ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_TYPED"; then
+  LAUNCH_TYPED="$SPAWN_SHELL_PREFIX$LAUNCH_TYPED"
+  if ! spawn_send_literal "$T" "$LAUNCH_TYPED"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
     exit 1
   fi
